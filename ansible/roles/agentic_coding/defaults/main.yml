@@ -1,0 +1,30 @@
+---
+agent_user: "ansible"
+agent_home_dir: "/home/{{ agent_user }}"
+agent_projects_dir: "{{ agent_home_dir }}/projects"
+agent_config_dir: "{{ agent_home_dir }}/.gemini/antigravity"
+
+# Toolchains to install
+uv_install: true
+pixi_install: true
+antigravity_install: true
+apm_install: true
+
+# Developer and build packages
+agent_packages:
+  - build-essential
+  - git
+  - git-lfs
+  - python3-dev
+  - python3-pip
+  - python3-venv
+  - ripgrep
+  - fd-find
+  - jq
+  - tmux
+  - htop
+  - curl
+  - wget
+  - ca-certificates
+  - pkg-config
+  - libssl-dev

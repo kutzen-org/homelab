@@ -1,0 +1,64 @@
+# Declarative Inventory Path (defaults to ../inventory/homelab.example.yml)
+# Point to your private config repository in production:
+inventory_path = "../homelab-config/homelab.yml"
+
+# Proxmox API Credentials (can also be supplied via PROXMOX_VE_ENDPOINT / PROXMOX_VE_API_TOKEN)
+proxmox_endpoint  = "https://pve.example.internal:8006/"
+proxmox_api_token = "terraform@pve!automation=00000000-0000-0000-0000-000000000000"
+proxmox_insecure  = false
+
+# OpenBao Secrets Integration
+# Pass your token via: export VAULT_TOKEN="s.xxxx"
+use_openbao                 = true
+openbao_address             = "https://vault.example.internal"
+openbao_mount               = "kv"
+openbao_tailscale_path      = "homelab/tailscale"
+openbao_tailscale_key_field = "auth_key"
+
+# Fallback pre-auth key (leave empty when using OpenBao)
+tailscale_auth_key = ""
+
+# SSH Key to inject into cloud-init user (ansible)
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+
+# Optional overrides (by default, nodes and VMs are loaded from inventory_path)
+# nodes = {
+#   node-01 = {
+#     ip                 = "10.0.10.11"
+#     datastore_id       = "local-lvm"
+#     snippets_datastore = "local"
+#     template_vm_id     = 9000
+#     cores              = 8
+#     memory_gb          = 32
+#   }
+#   node-02 = {
+#     ip                 = "10.0.10.12"
+#     datastore_id       = "local-lvm"
+#     snippets_datastore = "local"
+#     template_vm_id     = 9001
+#     cores              = 8
+#     memory_gb          = 32
+#   }
+#   node-03 = {
+#     ip                 = "10.0.10.13"
+#     datastore_id       = "local-lvm"
+#     snippets_datastore = "local"
+#     template_vm_id     = 9002
+#     cores              = 8
+#     memory_gb          = 32
+#   }
+# }
+#
+# vms = {
+#   "dev-01" = {
+#     node_name      = "node-01"
+#     vm_id          = 110
+#     template_vm_id = 9000
+#     cores          = 2
+#     memory_mb      = 2048
+#     ipv4_address   = "dhcp"
+#     tags           = ["dev", "debian"]
+#     tailscale_ssh  = true
+#     tailscale_tags = ["tag:dev", "tag:homelab"]
+#   }
+# }

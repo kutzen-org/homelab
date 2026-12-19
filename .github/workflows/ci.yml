@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Pixi environment
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+          locked: false
+
+      - name: Validate example inventory against schema
+        run: pixi run python inventory/validate.py inventory/homelab.example.yml
+
+      - name: OpenTofu format check and validate
+        run: |
+          pixi run tofu -chdir=opentofu fmt -check -recursive
+          pixi run tofu -chdir=opentofu init -backend=false
+          pixi run tofu -chdir=opentofu validate
+
+      - name: Ansible dynamic inventory and playbook syntax check
+        working-directory: ansible
+        env:
+          HOMELAB_INVENTORY: ../inventory/homelab.example.yml
+        run: |
+          pixi run python inventories/homelab.py --list > /dev/null
+          pixi run ansible-playbook --syntax-check playbooks/site.yml

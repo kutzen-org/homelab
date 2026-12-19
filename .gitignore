@@ -1,0 +1,42 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# APM dependencies
+apm_modules/
+.agents/
+
+# Live cluster inventory (keep in private config repo)
+inventory/homelab.yml
+
+# OpenTofu / Terraform State, Backups, and Secrets
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+backend.hcl
+!backend.hcl.example
+opentofu/.terraform/
+opentofu/*.tfstate
+opentofu/*.tfstate.*
+opentofu/*.tfvars
+!opentofu/terraform.tfvars.example
+
+# Environment, Key, and Secret Files
+.env
+.env.*
+*.key
+*.pem
+*.cert
+*.crt
+*.pfx
+*.secret
+*.vault
+.vault-token
+
+# Backup and ephemeral files
+*.bak
+*.tmp
+*.swp
+*~

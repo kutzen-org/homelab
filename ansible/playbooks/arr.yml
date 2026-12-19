@@ -1,0 +1,6 @@
+---
+- name: Deploy Media Management (*arr stack)
+  hosts: arr_stack
+  become: true
+  roles:
+    - arr_stack

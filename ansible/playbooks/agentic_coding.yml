@@ -1,0 +1,6 @@
+---
+- name: Configure Agentic Coding Workload
+  hosts: agentic_coding
+  become: true
+  roles:
+    - agentic_coding

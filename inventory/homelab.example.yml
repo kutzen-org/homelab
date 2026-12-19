@@ -1,0 +1,252 @@
+version: "1.0.0"
+
+cluster:
+  name: "example-homelab"
+  domain: "example.internal"
+  tailnet: "tailnet-example"
+  proxmox_version: "8.x"
+  secrets_manager:
+    type: "openbao"
+    endpoint: "https://vault.example.internal"
+    tailscale_secret_path: "kv/data/homelab/tailscale"
+
+# Example 3-Node Proxmox Cluster Topology (placeholder RFC 1918 / 10.0.x.x IPs)
+nodes:
+  node-01:
+    ip: "10.0.10.11"
+    management_interface: "vmbr0"
+    cpu_model: "x86_64 / arm64 host"
+    cores: 8
+    memory_gb: 32
+    datastores:
+      vm_disks: "local-lvm"
+      snippets: "local"
+      shared: "nfs-shared"
+    roles:
+      - "compute"
+      - "ingress"
+
+  node-02:
+    ip: "10.0.10.12"
+    management_interface: "vmbr0"
+    cpu_model: "x86_64 / arm64 host"
+    cores: 8
+    memory_gb: 32
+    datastores:
+      vm_disks: "local-lvm"
+      snippets: "local"
+      shared: "nfs-shared"
+    roles:
+      - "compute"
+      - "storage"
+
+  node-03:
+    ip: "10.0.10.13"
+    management_interface: "vmbr0"
+    cpu_model: "x86_64 / arm64 host"
+    cores: 8
+    memory_gb: 32
+    datastores:
+      vm_disks: "local-lvm"
+      snippets: "local"
+      shared: "nfs-shared"
+    roles:
+      - "compute"
+      - "monitoring"
+
+# Network & VLAN Segmentation
+networks:
+  management:
+    cidr: "10.0.10.0/24"
+    gateway: "10.0.10.1"
+    vlan: null
+    description: "Physical management LAN for hypervisor nodes and switches"
+
+  services:
+    cidr: "10.0.20.0/24"
+    gateway: "10.0.20.1"
+    vlan: 20
+    description: "Internal homelab service VMs and containers"
+
+  tailscale:
+    cidr: "100.64.0.0/10"
+    gateway: null
+    vlan: null
+    description: "Tailscale WireGuard overlay network (CGNAT RFC 6598)"
+
+# Base Golden Images / Cloud-Init Templates
+templates:
+  debian-12-node-01:
+    vmid: 9000
+    os: "debian-12"
+    node: "node-01"
+    description: "Debian 12 generic cloud-init template on node-01"
+  debian-12-node-02:
+    vmid: 9001
+    os: "debian-12"
+    node: "node-02"
+    description: "Debian 12 generic cloud-init template on node-02"
+  debian-12-node-03:
+    vmid: 9002
+    os: "debian-12"
+    node: "node-03"
+    description: "Debian 12 generic cloud-init template on node-03"
+
+# Declarative Workloads & Placement across the 3 Nodes
+workloads:
+  dev-01:
+    node: "node-01"
+    vmid: 110
+    type: "vm"
+    ip: "dhcp"
+    cores: 2
+    memory_mb: 2048
+    template_vmid: 9000
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:dev"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "development"
+    tags:
+      - "dev"
+      - "debian"
+
+  media-01:
+    node: "node-02"
+    vmid: 120
+    type: "vm"
+    ip: "dhcp"
+    cores: 4
+    memory_mb: 8192
+    template_vmid: 9001
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:media"
+        - "tag:homelab"
+    vpn:
+      provider: "protonvpn"
+      service: "gluetun"
+      killswitch: true
+    roles:
+      - "common"
+      - "podman"
+      - "arr_stack"
+    tags:
+      - "arr"
+      - "media"
+
+  mon-01:
+    node: "node-03"
+    vmid: 130
+    type: "vm"
+    ip: "dhcp"
+    cores: 2
+    memory_mb: 4096
+    template_vmid: 9002
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:monitoring"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "podman"
+      - "observability"
+    tags:
+      - "monitoring"
+      - "grafana"
+
+  agent-01:
+    node: "node-01"
+    vmid: 140
+    type: "vm"
+    ip: "dhcp"
+    cores: 4
+    memory_mb: 8192
+    template_vmid: 9000
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:agent"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "podman"
+      - "agentic_coding"
+    tags:
+      - "agentic"
+      - "automation"
+
+  ingress-01:
+    node: "node-01"
+    vmid: 150
+    type: "vm"
+    ip: "dhcp"
+    cores: 2
+    memory_mb: 2048
+    template_vmid: 9000
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:ingress"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "podman"
+      - "caddy"
+    tags:
+      - "ingress"
+      - "caddy"
+
+  photos-01:
+    node: "node-02"
+    vmid: 160
+    type: "vm"
+    ip: "dhcp"
+    cores: 4
+    memory_mb: 6144
+    template_vmid: 9001
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:photos"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "podman"
+      - "immich"
+    tags:
+      - "photos"
+      - "immich"
+
+  sync-01:
+    node: "node-03"
+    vmid: 170
+    type: "vm"
+    ip: "dhcp"
+    cores: 2
+    memory_mb: 2048
+    template_vmid: 9002
+    tailscale:
+      enabled: true
+      ssh: true
+      tags:
+        - "tag:sync"
+        - "tag:homelab"
+    roles:
+      - "common"
+      - "podman"
+      - "syncthing"
+    tags:
+      - "syncthing"
+      - "storage"

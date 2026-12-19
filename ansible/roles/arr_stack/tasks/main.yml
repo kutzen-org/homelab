@@ -1,0 +1,56 @@
+---
+- name: Ensure tun kernel module is loaded for VPN kill-switch
+  community.general.modprobe:
+    name: tun
+    state: present
+  when: gluetun_enabled
+
+- name: Create base directories for all media stack services
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ arr_puid }}"
+    group: "{{ arr_pgid }}"
+    mode: "0775"
+  loop:
+    - "{{ arr_base_dir }}"
+    - "{{ arr_config_dir }}"
+    - "{{ arr_config_dir }}/jellyfin"
+    - "{{ arr_config_dir }}/jellyfin-cache"
+    - "{{ arr_config_dir }}/radarr"
+    - "{{ arr_config_dir }}/sonarr"
+    - "{{ arr_config_dir }}/prowlarr"
+    - "{{ arr_config_dir }}/seerr"
+    - "{{ arr_config_dir }}/moonfin"
+    - "{{ arr_config_dir }}/dispatcharr"
+    - "{{ arr_config_dir }}/jellyball"
+    - "{{ arr_config_dir }}/recyclarr"
+    - "{{ arr_config_dir }}/tracearr"
+    - "{{ arr_config_dir }}/bookorbit"
+    - "{{ arr_config_dir }}/notifiarr"
+    - "{{ arr_config_dir }}/lidarr"
+    - "{{ arr_config_dir }}/kima"
+    - "{{ arr_config_dir }}/gluetun"
+    - "{{ arr_config_dir }}/qbittorrent"
+    - "{{ arr_media_dir }}"
+    - "{{ arr_media_dir }}/movies"
+    - "{{ arr_media_dir }}/tv"
+    - "{{ arr_media_dir }}/music"
+    - "{{ arr_media_dir }}/games"
+    - "{{ arr_media_dir }}/books"
+    - "{{ arr_downloads_dir }}"
+
+- name: Deploy comprehensive media stack compose template
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ arr_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start media stack via Podman Compose
+  ansible.builtin.command:
+    cmd: podman compose -f docker-compose.yml up -d
+    chdir: "{{ arr_base_dir }}"
+  register: compose_result
+  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"

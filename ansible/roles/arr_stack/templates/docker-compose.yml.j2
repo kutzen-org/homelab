@@ -1,0 +1,327 @@
+services:
+  # 1. Media Server Core
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/jellyfin:/config
+      - {{ arr_config_dir }}/jellyfin-cache:/cache
+      - {{ arr_media_dir }}:/media:ro
+    ports:
+      - "{{ jellyfin_port }}:8096"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 2. Movie Management
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/radarr:/config
+      - {{ arr_media_dir }}/movies:/movies
+      - {{ arr_downloads_dir }}:/downloads
+    ports:
+      - "{{ radarr_port }}:7878"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 3. TV Series Management
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/sonarr:/config
+      - {{ arr_media_dir }}/tv:/tv
+      - {{ arr_downloads_dir }}:/downloads
+    ports:
+      - "{{ sonarr_port }}:8989"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 4. Indexer Aggregator
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/prowlarr:/config
+    ports:
+      - "{{ prowlarr_port }}:9696"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 5. Media Requests & Discovery (Jellyseerr)
+  seerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: jellyseerr
+    environment:
+      - LOG_LEVEL=debug
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/seerr:/app/config
+    ports:
+      - "{{ seerr_port }}:5055"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 6. Moonfin Web Client & Sync Gateway
+  moonfin:
+    image: ghcr.io/moonfin-client/web:latest
+    container_name: moonfin
+    environment:
+      - TZ={{ arr_tz }}
+      - JELLYFIN_URL=http://jellyfin:8096
+    volumes:
+      - {{ arr_config_dir }}/moonfin:/config
+      - {{ arr_media_dir }}/games:/games
+    ports:
+      - "{{ moonfin_port }}:5005"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 7. IPTV / EPG Stream Dispatcher
+  dispatcharr:
+    image: ghcr.io/dispatcharr/dispatcharr:latest
+    container_name: dispatcharr
+    environment:
+      - DISPATCHARR_ENV=aio
+      - REDIS_HOST=localhost
+      - CELERY_BROKER_URL=redis://localhost:6379/0
+      - DISPATCHARR_LOG_LEVEL=info
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/dispatcharr:/data
+    ports:
+      - "{{ dispatcharr_port }}:9191"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 8. Live Sports Tuner & M3U Provider for Jellyfin
+  jellyball:
+    image: darthbitbeard/jellyball:latest
+    container_name: jellyball
+    environment:
+      - TZ={{ arr_tz }}
+      - PORT=8000
+    volumes:
+      - {{ arr_config_dir }}/jellyball:/config
+    ports:
+      - "{{ jellyball_port }}:8000"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 9. TRaSH Guides Sync Daemon (Sonarr/Radarr quality sync)
+  recyclarr:
+    image: ghcr.io/recyclarr/recyclarr:latest
+    container_name: recyclarr
+    user: "{{ arr_puid }}:{{ arr_pgid }}"
+    environment:
+      - TZ={{ arr_tz }}
+      - CRON_SCHEDULE={{ recyclarr_cron }}
+    volumes:
+      - {{ arr_config_dir }}/recyclarr:/config
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 10. Jellyfin Analytics & Stream Telemetry (Tracearr)
+  tracearr:
+    image: ghcr.io/connorgallopo/tracearr:supervised
+    container_name: tracearr
+    environment:
+      - TZ={{ arr_tz }}
+      - LOG_LEVEL=info
+      - PORT=3000
+    volumes:
+      - {{ arr_config_dir }}/tracearr:/data/tracearr
+      - {{ arr_config_dir }}/tracearr/backup:/data/backup
+    ports:
+      - "{{ tracearr_port }}:3000"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 11. Ebook, Audiobook & Comic Library (BookOrbit)
+  bookorbit:
+    image: ghcr.io/bookorbit/bookorbit:latest
+    container_name: bookorbit
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/bookorbit:/data/app
+      - {{ arr_media_dir }}/books:/books
+    ports:
+      - "{{ bookorbit_port }}:3000"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 12. Cloudflare Challenge Solver (FlareSolverr for Prowlarr)
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - LOG_HTML=false
+      - CAPTCHA_SOLVER=none
+      - TZ={{ arr_tz }}
+    ports:
+      - "{{ flaresolverr_port }}:8191"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 13. Unified Media Notifications & Health (Notifiarr)
+  notifiarr:
+    image: golift/notifiarr:latest
+    container_name: notifiarr
+    environment:
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/notifiarr:/config
+      - /var/run/utmp:/var/run/utmp:ro
+    ports:
+      - "{{ notifiarr_port }}:5454"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 14. Music Collection Manager (Lidarr)
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/lidarr:/config
+      - {{ arr_media_dir }}/music:/music
+      - {{ arr_downloads_dir }}:/downloads
+    ports:
+      - "{{ lidarr_port }}:8686"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 15. Personal Audio Streaming & Discovery (Kima Hub)
+  kima:
+    image: chevron7locked/kima:latest
+    container_name: kima
+    environment:
+      - TZ={{ arr_tz }}
+      - PORT=3030
+    volumes:
+      - {{ arr_config_dir }}/kima:/data
+      - {{ arr_media_dir }}/music:/music:ro
+    ports:
+      - "{{ kima_port }}:3030"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+{% if gluetun_enabled %}
+  # 11. ProtonVPN Kill-Switch Gateway (Gluetun)
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER={{ gluetun_vpn_service_provider }}
+      - VPN_TYPE={{ gluetun_vpn_type }}
+      - TZ={{ arr_tz }}
+{% if gluetun_vpn_type == 'wireguard' %}
+      - WIREGUARD_PRIVATE_KEY={{ gluetun_wireguard_private_key }}
+      - WIREGUARD_ADDRESSES={{ gluetun_wireguard_addresses }}
+{% else %}
+      - OPENVPN_USER={{ gluetun_openvpn_user }}
+      - OPENVPN_PASSWORD={{ gluetun_openvpn_password }}
+{% endif %}
+      - SERVER_COUNTRIES={{ gluetun_server_countries }}
+{% if gluetun_server_cities != '' %}
+      - SERVER_CITIES={{ gluetun_server_cities }}
+{% endif %}
+      - VPN_PORT_FORWARDING={{ gluetun_port_forwarding }}
+      - VPN_PORT_FORWARDING_PROVIDER=protonvpn
+      - FIREWALL=on
+    volumes:
+      - {{ arr_config_dir }}/gluetun:/gluetun
+    ports:
+      # Expose qBittorrent ports through Gluetun's network stack
+      - "{{ qbittorrent_port }}:{{ qbittorrent_port }}"
+      - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}"
+      - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}/udp"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 12. Download Client — 100% Routed through Gluetun VPN Kill-Switch
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    network_mode: "service:gluetun"
+    depends_on:
+      - gluetun
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+      - WEBUI_PORT={{ qbittorrent_port }}
+    volumes:
+      - {{ arr_config_dir }}/qbittorrent:/config
+      - {{ arr_downloads_dir }}:/downloads
+    restart: unless-stopped
+{% else %}
+  # Standalone qBittorrent (unprotected fallback)
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+      - WEBUI_PORT={{ qbittorrent_port }}
+    volumes:
+      - {{ arr_config_dir }}/qbittorrent:/config
+      - {{ arr_downloads_dir }}:/downloads
+    ports:
+      - "{{ qbittorrent_port }}:{{ qbittorrent_port }}"
+      - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}"
+      - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}/udp"
+    restart: unless-stopped
+    networks:
+      - media-network
+{% endif %}
+
+networks:
+  media-network:
+    name: media-network
+    driver: bridge

@@ -1,0 +1,18 @@
+---
+podman_packages:
+  - podman
+  - podman-docker
+  - podman-compose
+  - netavark
+  - aardvark-dns
+  - slirp4netns
+  - uidmap
+
+podman_enable_socket: true
+podman_users:
+  - ansible
+
+podman_registries:
+  - "docker.io"
+  - "quay.io"
+  - "ghcr.io"

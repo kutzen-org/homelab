@@ -1,0 +1,35 @@
+---
+- name: Create directories for Caddy reverse proxy
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ caddy_base_dir }}"
+    - "{{ caddy_config_dir }}"
+    - "{{ caddy_data_dir }}"
+
+- name: Deploy Caddyfile configuration template
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ caddy_base_dir }}/Caddyfile"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Deploy Caddy compose template
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ caddy_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start Caddy ingress proxy via Podman Compose
+  ansible.builtin.command:
+    cmd: podman compose -f docker-compose.yml up -d
+    chdir: "{{ caddy_base_dir }}"
+  register: compose_result
+  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"

@@ -1,0 +1,59 @@
+{
+    email {{ caddy_email }}
+}
+
+# Media Streaming (Jellyfin)
+media.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:8096
+}
+
+# Media Requests (Jellyseerr)
+requests.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:5055
+}
+
+# Book & Audio Library (BookOrbit)
+books.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:8787
+}
+
+# Indexers & Automation
+radarr.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:7878
+}
+
+sonarr.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:8989
+}
+
+lidarr.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:8686
+}
+
+kima.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:3030
+}
+
+prowlarr.{{ caddy_domain }} {
+    reverse_proxy {{ media_host }}:9696
+}
+
+# Observability & Metrics (Grafana)
+grafana.{{ caddy_domain }} {
+    reverse_proxy {{ monitoring_host }}:3000
+}
+
+# Photos & Video Backup (Immich)
+photos.{{ caddy_domain }} {
+    reverse_proxy {{ photos_host }}:2283 {
+        # Streaming & large file upload support
+        transport http {
+            response_header_timeout 300s
+        }
+    }
+}
+
+# Continuous File Sync (Syncthing)
+sync.{{ caddy_domain }} {
+    reverse_proxy {{ sync_host }}:8384
+}

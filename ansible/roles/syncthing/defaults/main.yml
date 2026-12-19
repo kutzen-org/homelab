@@ -1,0 +1,12 @@
+---
+syncthing_base_dir: "/opt/syncthing"
+syncthing_config_dir: "{{ syncthing_base_dir }}/config"
+syncthing_data_dir: "/data/syncthing"
+
+syncthing_web_port: 8384
+syncthing_transfer_port: 22000
+syncthing_discovery_port: 21027
+
+syncthing_puid: 1000
+syncthing_pgid: 1000
+syncthing_tz: "UTC"

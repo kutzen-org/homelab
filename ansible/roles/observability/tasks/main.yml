@@ -1,0 +1,37 @@
+---
+- name: Create directories for Observability stack
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "472"  # standard Grafana container user
+    group: "root"
+    mode: "0775"
+  loop:
+    - "{{ observability_base_dir }}"
+    - "{{ observability_data_dir }}"
+    - "{{ observability_data_dir }}/grafana"
+    - "{{ observability_data_dir }}/prometheus"
+    - "{{ observability_data_dir }}/loki"
+
+- name: Deploy Prometheus configuration template
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ observability_base_dir }}/prometheus.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Deploy Observability compose template
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ observability_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start Observability stack via Podman Compose
+  ansible.builtin.command:
+    cmd: podman compose -f docker-compose.yml up -d
+    chdir: "{{ observability_base_dir }}"
+  register: compose_result
+  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"

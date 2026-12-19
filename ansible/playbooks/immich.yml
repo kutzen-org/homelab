@@ -1,0 +1,6 @@
+---
+- name: Deploy Immich Self-Hosted Photo Management
+  hosts: immich
+  become: true
+  roles:
+    - immich

@@ -1,0 +1,27 @@
+---
+- name: Create directories for Syncthing
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ syncthing_puid }}"
+    group: "{{ syncthing_pgid }}"
+    mode: "0775"
+  loop:
+    - "{{ syncthing_base_dir }}"
+    - "{{ syncthing_config_dir }}"
+    - "{{ syncthing_data_dir }}"
+
+- name: Deploy Syncthing compose template
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ syncthing_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start Syncthing via Podman Compose
+  ansible.builtin.command:
+    cmd: podman compose -f docker-compose.yml up -d
+    chdir: "{{ syncthing_base_dir }}"
+  register: compose_result
+  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"

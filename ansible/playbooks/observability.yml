@@ -1,0 +1,6 @@
+---
+- name: Deploy Observability & Telemetry (Grafana, Prometheus, Loki)
+  hosts: observability
+  become: true
+  roles:
+    - observability

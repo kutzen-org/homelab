@@ -1,0 +1,7 @@
+---
+- name: Apply baseline configuration and Podman runtime to all workloads
+  hosts: workloads
+  become: true
+  roles:
+    - common
+    - podman

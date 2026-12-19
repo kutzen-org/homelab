@@ -1,0 +1,98 @@
+---
+- name: Install build tools, compilers, and developer CLI utilities
+  ansible.builtin.apt:
+    name: "{{ agent_packages }}"
+    state: present
+    update_cache: true
+
+- name: Create projects directory for active repositories
+  ansible.builtin.file:
+    path: "{{ agent_projects_dir }}"
+    state: directory
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: "0755"
+
+- name: Install uv python package manager
+  when: uv_install
+  ansible.builtin.shell:
+    cmd: "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    creates: "{{ agent_home_dir }}/.local/bin/uv"
+  environment:
+    HOME: "{{ agent_home_dir }}"
+  become_user: "{{ agent_user }}"
+
+- name: Ensure uv binary is globally available
+  when: uv_install
+  ansible.builtin.file:
+    src: "{{ agent_home_dir }}/.local/bin/uv"
+    dest: /usr/local/bin/uv
+    state: link
+    force: true
+
+- name: Install pixi environment manager
+  when: pixi_install
+  ansible.builtin.shell:
+    cmd: "curl -fsSL https://pixi.sh/install.sh | bash"
+    creates: "{{ agent_home_dir }}/.pixi/bin/pixi"
+  environment:
+    HOME: "{{ agent_home_dir }}"
+  become_user: "{{ agent_user }}"
+
+- name: Ensure pixi binary is globally available
+  when: pixi_install
+  ansible.builtin.file:
+    src: "{{ agent_home_dir }}/.pixi/bin/pixi"
+    dest: /usr/local/bin/pixi
+    state: link
+    force: true
+
+- name: Install Antigravity agent CLI and SDK
+  when: antigravity_install
+  ansible.builtin.command:
+    cmd: "uv tool install google-antigravity"
+  environment:
+    HOME: "{{ agent_home_dir }}"
+    PATH: "{{ agent_home_dir }}/.local/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+  become_user: "{{ agent_user }}"
+  register: agy_install_result
+  changed_when: "'Installed' in agy_install_result.stdout or 'Upgraded' in agy_install_result.stdout"
+  failed_when: false
+
+- name: Configure Antigravity environment variables in user profile
+  ansible.builtin.blockinfile:
+    path: "{{ agent_home_dir }}/.bashrc"
+    marker: "# {mark} ANSIBLE MANAGED ANTIGRAVITY CONFIG"
+    block: |
+      export PATH="$HOME/.local/bin:$HOME/.pixi/bin:$PATH"
+      export PROJECTS_DIR="{{ agent_projects_dir }}"
+      export ANTIGRAVITY_HOME="{{ agent_config_dir }}"
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+
+- name: Configure tmux for persistent agent sessions
+  ansible.builtin.copy:
+    dest: "{{ agent_home_dir }}/.tmux.conf"
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: "0644"
+    content: |
+      set -g mouse on
+      set -g history-limit 50000
+      set -g status-bg black
+      set -g status-fg green
+
+- name: Create Antigravity agent configuration and skills directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: "0755"
+  loop:
+    - "{{ agent_home_dir }}/.agents"
+    - "{{ agent_home_dir }}/.agents/skills"
+    - "{{ agent_config_dir }}"
+    - "{{ agent_config_dir }}/skills"
+    - "{{ agent_config_dir }}/rules"
+    - "{{ agent_config_dir }}/prompts"

@@ -1,0 +1,46 @@
+---
+arr_base_dir: "/opt/arr-stack"
+arr_config_dir: "{{ arr_base_dir }}/config"
+arr_media_dir: "/data/media"
+arr_games_dir: "{{ arr_media_dir }}/games"
+arr_books_dir: "{{ arr_media_dir }}/books"
+arr_downloads_dir: "/data/downloads"
+
+arr_puid: 1000
+arr_pgid: 1000
+arr_tz: "UTC"
+
+# Service Port Mappings
+jellyfin_port: 8096
+radarr_port: 7878
+sonarr_port: 8989
+prowlarr_port: 9696
+seerr_port: 5055
+moonfin_port: 5005
+dispatcharr_port: 9191
+jellyball_port: 8000
+tracearr_port: 3001
+bookorbit_port: 8787
+flaresolverr_port: 8191
+notifiarr_port: 5454
+lidarr_port: 8686
+kima_port: 3030
+qbittorrent_port: 8080
+qbittorrent_peer_port: 6881
+
+# Gluetun / ProtonVPN Kill-Switch Settings
+gluetun_enabled: true
+gluetun_vpn_service_provider: "protonvpn"
+gluetun_vpn_type: "wireguard" # "wireguard" or "openvpn"
+gluetun_server_countries: "Netherlands"
+gluetun_server_cities: ""
+gluetun_port_forwarding: "on"
+
+# ProtonVPN Credentials (stored in OpenBao at kv/homelab/protonvpn)
+gluetun_wireguard_private_key: "{{ lookup('env', 'PROTONVPN_WIREGUARD_PRIVATE_KEY') | default('', true) }}"
+gluetun_wireguard_addresses: "{{ lookup('env', 'PROTONVPN_WIREGUARD_ADDRESSES') | default('10.2.0.2/32', true) }}"
+gluetun_openvpn_user: "{{ lookup('env', 'PROTONVPN_OPENVPN_USER') | default('', true) }}"
+gluetun_openvpn_password: "{{ lookup('env', 'PROTONVPN_OPENVPN_PASSWORD') | default('', true) }}"
+
+# Recyclarr Automation
+recyclarr_cron: "@daily"

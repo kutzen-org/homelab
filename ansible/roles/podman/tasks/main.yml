@@ -1,0 +1,27 @@
+---
+- name: Install Podman and container networking packages
+  ansible.builtin.apt:
+    name: "{{ podman_packages }}"
+    state: present
+    update_cache: true
+
+- name: Enable and start system-wide Podman socket
+  when: podman_enable_socket
+  ansible.builtin.systemd:
+    name: podman.socket
+    state: started
+    enabled: true
+
+- name: Ensure docker.sock symlink exists for legacy compatibility
+  when: podman_enable_socket
+  ansible.builtin.file:
+    src: /run/podman/podman.sock
+    dest: /var/run/docker.sock
+    state: link
+    force: true
+
+- name: Enable linger for designated container users
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ item }}"
+  loop: "{{ podman_users }}"
+  changed_when: false

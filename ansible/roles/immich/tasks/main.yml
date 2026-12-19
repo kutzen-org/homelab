@@ -1,0 +1,28 @@
+---
+- name: Create directories for Immich stack
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0775"
+  loop:
+    - "{{ immich_base_dir }}"
+    - "{{ immich_upload_dir }}"
+    - "{{ immich_db_dir }}"
+    - "{{ immich_model_cache_dir }}"
+
+- name: Deploy Immich docker-compose template
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ immich_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start Immich stack via Podman Compose
+  ansible.builtin.command:
+    cmd: podman compose -f docker-compose.yml up -d
+    chdir: "{{ immich_base_dir }}"
+  register: compose_result
+  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"

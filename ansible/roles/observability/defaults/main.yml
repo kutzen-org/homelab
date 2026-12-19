@@ -1,0 +1,11 @@
+---
+observability_base_dir: "/opt/observability"
+observability_data_dir: "{{ observability_base_dir }}/data"
+
+grafana_port: 3000
+prometheus_port: 9090
+loki_port: 3100
+
+grafana_admin_user: "admin"
+# Override in production via environment or OpenBao
+grafana_admin_password: "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD') | default('changeme_generate_random_password', true) }}"

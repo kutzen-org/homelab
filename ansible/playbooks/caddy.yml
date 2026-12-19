@@ -1,0 +1,6 @@
+---
+- name: Deploy Caddy Ingress Reverse Proxy
+  hosts: caddy
+  become: true
+  roles:
+    - caddy

@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HomelabInventory",
+  "description": "Declarative schema for homelab hardware, nodes, subnets, and workloads",
+  "type": "object",
+  "required": ["version", "cluster", "nodes", "networks"],
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["name", "domain"],
+      "properties": {
+        "name": { "type": "string" },
+        "domain": { "type": "string" },
+        "tailnet": { "type": "string" },
+        "proxmox_version": { "type": "string" },
+        "secrets_manager": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string" },
+            "endpoint": { "type": "string" },
+            "tailscale_secret_path": { "type": "string" }
+          }
+        }
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["ip", "management_interface", "datastores"],
+        "properties": {
+          "ip": { "type": "string" },
+          "management_interface": { "type": "string" },
+          "cpu_model": { "type": "string" },
+          "cores": { "type": "integer" },
+          "memory_gb": { "type": "integer" },
+          "datastores": {
+            "type": "object",
+            "properties": {
+              "vm_disks": { "type": "string" },
+              "snippets": { "type": "string" },
+              "shared": { "type": "string" }
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "networks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["cidr"],
+        "properties": {
+          "cidr": { "type": "string" },
+          "gateway": { "type": ["string", "null"] },
+          "vlan": { "type": ["integer", "null"] },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "templates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["vmid", "os"],
+        "properties": {
+          "vmid": { "type": "integer" },
+          "os": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "workloads": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["node", "vmid"],
+        "properties": {
+          "node": { "type": "string" },
+          "vmid": { "type": "integer" },
+          "type": { "type": "string", "enum": ["vm", "lxc"] },
+          "ip": { "type": "string" },
+          "cores": { "type": "integer" },
+          "memory_mb": { "type": "integer" },
+          "template_vmid": { "type": "integer" },
+          "tailscale": {
+            "type": "object",
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "ssh": { "type": "boolean" },
+              "tags": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "vpn": {
+            "type": "object",
+            "properties": {
+              "provider": { "type": "string" },
+              "service": { "type": "string" },
+              "killswitch": { "type": "boolean" }
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

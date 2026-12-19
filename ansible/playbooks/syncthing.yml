@@ -1,0 +1,6 @@
+---
+- name: Deploy Syncthing Continuous File Sync
+  hosts: syncthing
+  become: true
+  roles:
+    - syncthing

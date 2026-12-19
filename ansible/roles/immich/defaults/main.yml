@@ -1,0 +1,14 @@
+---
+immich_base_dir: "/opt/immich"
+immich_upload_dir: "/data/immich/library"
+immich_db_dir: "/data/immich/postgres"
+immich_model_cache_dir: "/data/immich/model-cache"
+
+immich_port: 2283
+immich_version: "release"
+immich_tz: "UTC"
+
+immich_db_user: "postgres"
+immich_db_name: "immich"
+# Override in production via environment or OpenBao
+immich_db_password: "{{ lookup('env', 'IMMICH_DB_PASSWORD') | default('changeme_generate_random_password', true) }}"

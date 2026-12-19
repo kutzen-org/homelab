@@ -1,0 +1,25 @@
+services:
+  syncthing:
+    image: lscr.io/linuxserver/syncthing:latest
+    container_name: syncthing
+    hostname: syncthing
+    environment:
+      - PUID={{ syncthing_puid }}
+      - PGID={{ syncthing_pgid }}
+      - TZ={{ syncthing_tz }}
+    volumes:
+      - {{ syncthing_config_dir }}:/config
+      - {{ syncthing_data_dir }}:/data
+    ports:
+      - "{{ syncthing_web_port }}:8384"
+      - "{{ syncthing_transfer_port }}:22000/tcp"
+      - "{{ syncthing_transfer_port }}:22000/udp"
+      - "{{ syncthing_discovery_port }}:21027/udp"
+    restart: unless-stopped
+    networks:
+      - syncthing-network
+
+networks:
+  syncthing-network:
+    name: syncthing-network
+    driver: bridge

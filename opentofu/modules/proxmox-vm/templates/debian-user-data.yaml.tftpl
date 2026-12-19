@@ -1,0 +1,63 @@
+#cloud-config
+hostname: ${jsonencode(hostname)}
+manage_etc_hosts: true
+
+disable_root: true
+ssh_pwauth: false
+
+users:
+  - name: ansible
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - sudo
+  - python3
+  - qemu-guest-agent
+  - iptables
+
+write_files:
+%{ if tailscale_auth_key != "" ~}
+  - path: /root/tailscale-authkey
+    owner: root:root
+    permissions: '0600'
+    content: ${jsonencode(tailscale_auth_key)}
+%{ endif ~}
+  - path: /etc/sysctl.d/99-tailscale.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      net.ipv4.ip_forward = 1
+      net.ipv6.conf.all.forwarding = 1
+
+runcmd:
+  - [sysctl, --system]
+  - [systemctl, enable, --now, qemu-guest-agent]
+%{ if tailscale_auth_key != "" ~}
+  - |
+    set -eu
+    echo "==> [Cloud-Init] Installing Tailscale..."
+    curl -fsSL --retry 5 https://tailscale.com/install.sh -o /run/install-tailscale.sh
+    sh /run/install-tailscale.sh
+    systemctl enable --now tailscaled
+
+    echo "==> [Cloud-Init] Authenticating Tailscale node..."
+    tailscale up \
+      --auth-key="$(cat /root/tailscale-authkey)" \
+      --hostname=${jsonencode(hostname)} \
+      %{ if tailscale_ssh }--ssh %{ endif ~}
+      %{ if tailscale_operator != "" }--operator=${jsonencode(tailscale_operator)} %{ endif ~}
+      %{ if length(tailscale_tags) > 0 }--advertise-tags=${jsonencode(join(",", tailscale_tags))} %{ endif ~}
+      --accept-routes=false
+
+    rm -f /root/tailscale-authkey /run/install-tailscale.sh
+    echo "==> [Cloud-Init] Tailscale provisioned and connected successfully."
+%{ endif ~}

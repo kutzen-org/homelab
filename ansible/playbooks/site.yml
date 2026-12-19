@@ -1,0 +1,9 @@
+---
+# Master Homelab Orchestration Playbook
+- import_playbook: baseline.yml
+- import_playbook: arr.yml
+- import_playbook: immich.yml
+- import_playbook: syncthing.yml
+- import_playbook: observability.yml
+- import_playbook: agentic_coding.yml
+- import_playbook: caddy.yml
