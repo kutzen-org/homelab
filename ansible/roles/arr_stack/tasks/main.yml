@@ -21,6 +21,14 @@
     state: present
   when: gluetun_enabled
 
+- name: Ensure full Debian kernel is installed for GPU drivers (e.g. i915) when hwaccel is enabled
+  ansible.builtin.apt:
+    name: linux-image-amd64
+    state: present
+  when:
+    - jellyfin_enable_hwaccel | bool
+    - ansible_facts['os_family'] == 'Debian'
+
 - name: Prepare and mount dedicated media data disk
   when: arr_data_disk_device | length > 0
   block:
