@@ -151,6 +151,21 @@
           "nesting": { "type": "boolean" },
           "keyctl": { "type": "boolean" },
           "os_type": { "type": "string" },
+          "hostpci": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["device", "id"],
+              "additionalProperties": false,
+              "properties": {
+                "device": { "type": "string", "pattern": "^hostpci[0-9]+$" },
+                "id": { "type": "string" },
+                "pcie": { "type": "boolean" },
+                "rombar": { "type": "boolean" },
+                "xvga": { "type": "boolean" }
+              }
+            }
+          },
           "on_boot": { "type": "boolean" },
           "description": { "type": "string" },
           "firewall": {

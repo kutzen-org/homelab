@@ -107,6 +107,15 @@ locals {
         interface    = tostring(null)
         file_format  = tostring(null)
       }
+      hostpci = tolist([
+        for pci in try(wl.hostpci, []) : {
+          device = tostring(pci.device)
+          id     = tostring(pci.id)
+          pcie   = tobool(try(pci.pcie, false))
+          rombar = tobool(try(pci.rombar, true))
+          xvga   = tobool(try(pci.xvga, false))
+        }
+      ])
       datastore_id       = try(wl.datastore_id, null) != null ? tostring(wl.datastore_id) : tostring(null)
       bridge             = tostring(try(wl.bridge, "vmbr0"))
       vlan_id            = try(wl.vlan_id, null) != null ? tonumber(wl.vlan_id) : tonumber(null)
@@ -203,6 +212,7 @@ module "vms" {
   disk_size_gb          = each.value.disk_size_gb
   disk_interface        = each.value.disk_interface != null ? each.value.disk_interface : "scsi0"
   data_disk             = try(each.value.data_disk.datastore_id, null) != null ? each.value.data_disk : null
+  hostpci               = each.value.hostpci
   datastore_id          = each.value.datastore_id != null ? each.value.datastore_id : lookup(local.nodes[each.value.node_name], "datastore_id", "local-lvm")
   snippets_datastore_id = lookup(local.nodes[each.value.node_name], "snippets_datastore", "local")
   bridge                = each.value.bridge != null ? each.value.bridge : "vmbr0"

@@ -14,6 +14,10 @@ services:
       - {{ arr_recordings_dir }}:/recordings
     tmpfs:
       - /cache/transcodes:rw,noexec,nosuid,size={{ jellyfin_transcodes_tmpfs_size }}
+{% if jellyfin_enable_hwaccel | bool %}
+    devices:
+      - /dev/dri:/dev/dri
+{% endif %}
     ports:
       - "{{ jellyfin_port }}:8096"
     restart: unless-stopped

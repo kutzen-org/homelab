@@ -87,6 +87,17 @@ resource "proxmox_virtual_environment_vm" "vm" {
     }
   }
 
+  dynamic "hostpci" {
+    for_each = var.hostpci
+    content {
+      device = hostpci.value.device
+      id     = hostpci.value.id
+      pcie   = hostpci.value.pcie
+      rombar = hostpci.value.rombar
+      xvga   = hostpci.value.xvga
+    }
+  }
+
   agent {
     enabled = true
   }

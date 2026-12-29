@@ -60,6 +60,18 @@ variable "data_disk" {
   default = null
 }
 
+variable "hostpci" {
+  description = "Optional list of host PCI devices to pass through to the VM"
+  type = list(object({
+    device = string
+    id     = string
+    pcie   = optional(bool, false)
+    rombar = optional(bool, true)
+    xvga   = optional(bool, false)
+  }))
+  default = []
+}
+
 variable "started" {
   description = "Whether to start the VM after provisioning"
   type        = bool
