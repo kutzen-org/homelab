@@ -30,6 +30,12 @@
     state: started
     enabled: true
 
+- name: Enable Podman restart service so restart-policy containers auto-start on boot
+  ansible.builtin.systemd:
+    name: podman-restart.service
+    state: started
+    enabled: true
+
 - name: Ensure docker.sock symlink exists for legacy compatibility
   when: podman_enable_socket
   ansible.builtin.file:
