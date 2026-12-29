@@ -97,6 +97,7 @@
     - "{{ arr_media_dir }}/music"
     - "{{ arr_media_dir }}/games"
     - "{{ arr_media_dir }}/books"
+    - "{{ arr_recordings_dir }}"
     - "{{ arr_downloads_dir }}"
     - "{{ arr_downloads_dir }}/incomplete"
     - "{{ arr_downloads_dir }}/movies"

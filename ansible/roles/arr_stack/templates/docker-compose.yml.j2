@@ -11,6 +11,9 @@ services:
       - {{ arr_config_dir }}/jellyfin:/config
       - {{ arr_config_dir }}/jellyfin-cache:/cache
       - {{ arr_media_dir }}:/media:ro
+      - {{ arr_recordings_dir }}:/recordings
+    tmpfs:
+      - /cache/transcodes:rw,noexec,nosuid,size={{ jellyfin_transcodes_tmpfs_size }}
     ports:
       - "{{ jellyfin_port }}:8096"
     restart: unless-stopped

@@ -5,6 +5,7 @@ arr_data_dir: "/data"
 arr_media_dir: "{{ arr_data_dir }}/media"
 arr_games_dir: "{{ arr_media_dir }}/games"
 arr_books_dir: "{{ arr_media_dir }}/books"
+arr_recordings_dir: "{{ arr_media_dir }}/recordings"
 arr_downloads_dir: "{{ arr_data_dir }}/downloads"
 
 # Optional dedicated data disk (auto-derived from inventory data_disk.interface when attached)
@@ -20,6 +21,7 @@ arr_tz: "UTC"
 
 # Service Port Mappings
 jellyfin_port: 8096
+jellyfin_transcodes_tmpfs_size: "3g"
 radarr_port: 7878
 sonarr_port: 8989
 prowlarr_port: 9696
