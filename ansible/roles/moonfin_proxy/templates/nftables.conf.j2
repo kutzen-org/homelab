@@ -1,0 +1,70 @@
+#!/usr/sbin/nft -f
+# Host-level defense-in-depth firewall for moonfin-proxy.
+# Mirrors Proxmox VE guest firewall rules.
+
+flush ruleset
+
+table inet filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iif "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        # HTTPS ingress (no HTTP/80, no QUIC/UDP 443)
+{% if moonfin_proxy_public_https_direct | bool %}
+        tcp dport 443 accept
+{% else %}
+        ip saddr { {{ moonfin_proxy_admin_cidrs | join(', ') }} } tcp dport 443 accept
+{% endif %}
+{% if moonfin_proxy_wg_enabled | bool %}
+        iifname "{{ moonfin_proxy_wg_interface }}" ip saddr {{ moonfin_proxy_wg_peer_ip }} tcp dport 443 accept
+        iifname "{{ moonfin_proxy_wg_interface }}" ip saddr {{ moonfin_proxy_wg_peer_ip }} ip protocol icmp icmp type echo-request accept
+{% endif %}
+
+        # Management SSH strictly from admin/runner CIDRs
+        ip saddr { {{ moonfin_proxy_admin_cidrs | join(', ') }} } tcp dport 22 accept
+
+        # ICMP diagnostics from admin/runner CIDRs only
+        ip saddr { {{ moonfin_proxy_admin_cidrs | join(', ') }} } ip protocol icmp icmp type echo-request accept
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority 0; policy drop;
+
+        oif "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        # 1. Allowed LAN upstreams only
+        ip daddr {{ moonfin_proxy_upstream_ip }} tcp dport {{ moonfin_proxy_upstream_port }} accept
+{% for site in moonfin_proxy_extra_sites %}
+        ip daddr {{ site.upstream_ip }} tcp dport {{ site.upstream_port }} accept
+{% endfor %}
+
+        # 2. Internal DNS strictly above RFC1918/CGNAT drops
+        ip daddr { {{ moonfin_proxy_dns_servers | join(', ') }} } udp dport 53 accept
+        ip daddr { {{ moonfin_proxy_dns_servers | join(', ') }} } tcp dport 53 accept
+{% if moonfin_proxy_wg_enabled | bool %}
+
+        # WireGuard tunnel diagnostics to peer above RFC1918/CGNAT drops
+        oifname "{{ moonfin_proxy_wg_interface }}" ip daddr {{ moonfin_proxy_wg_peer_ip }} ip protocol icmp icmp type echo-request accept
+{% endif %}
+
+        # 3. Drop all other private / overlay networks
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } drop
+
+        # 4. Outbound HTTPS for Cloudflare DNS-01 ACME and HTTPS APT updates
+        tcp dport 443 accept
+{% if moonfin_proxy_wg_enabled | bool %}
+
+        # 5. Outbound WireGuard tunnel to VPS endpoint
+        ip daddr {{ moonfin_proxy_wg_endpoint_host }} udp dport {{ moonfin_proxy_wg_endpoint_port }} accept
+{% endif %}
+    }
+}

@@ -1,0 +1,16 @@
+{% if moonfin_proxy_wg_vps_private_key | default('') | length > 0 %}
+# Ready-to-deploy WireGuard config for the VPS peer (/etc/wireguard/{{ moonfin_proxy_wg_interface }}.conf)
+[Interface]
+Address = {{ moonfin_proxy_wg_peer_cidr }}
+ListenPort = {{ moonfin_proxy_wg_endpoint_port }}
+PrivateKey = {{ moonfin_proxy_wg_vps_private_key }}
+
+{% else %}
+# Append this [Peer] block to /etc/wireguard/{{ moonfin_proxy_wg_interface }}.conf on your VPS
+# (VPS [Interface] should use Address = {{ moonfin_proxy_wg_peer_cidr }} and ListenPort = {{ moonfin_proxy_wg_endpoint_port }})
+{% endif %}
+[Peer]
+# moonfin-proxy LXC
+PublicKey = {{ moonfin_proxy_wg_lxc_public_key }}
+PresharedKey = {{ moonfin_proxy_wg_psk }}
+AllowedIPs = {{ moonfin_proxy_wg_address.split('/')[0] }}/32

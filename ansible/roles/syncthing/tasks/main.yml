@@ -19,9 +19,13 @@
     group: root
     mode: "0644"
 
-- name: Start Syncthing via Podman Compose
+- name: Start Syncthing via podman-compose
   ansible.builtin.command:
-    cmd: podman compose -f docker-compose.yml up -d
+    cmd: podman-compose -f docker-compose.yml up -d
     chdir: "{{ syncthing_base_dir }}"
   register: compose_result
-  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"
+  changed_when: >-
+    'podman run' in (compose_result.stdout ~ compose_result.stderr)
+    or 'podman start' in (compose_result.stdout ~ compose_result.stderr)
+    or 'Creating' in (compose_result.stdout ~ compose_result.stderr)
+    or 'Started' in (compose_result.stdout ~ compose_result.stderr)

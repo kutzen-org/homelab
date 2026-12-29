@@ -1,0 +1,164 @@
+---
+- name: Install wireguard-tools
+  ansible.builtin.apt:
+    name: wireguard-tools
+    state: present
+    install_recommends: false
+
+- name: Ensure /etc/wireguard directory exists with strict permissions
+  ansible.builtin.file:
+    path: /etc/wireguard
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Generate LXC WireGuard keypair
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      umask 077
+      wg genkey | tee /etc/wireguard/lxc.key | wg pubkey > /etc/wireguard/lxc.pub
+      chmod 0600 /etc/wireguard/lxc.key
+      chmod 0644 /etc/wireguard/lxc.pub
+    creates: /etc/wireguard/lxc.key
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Generate WireGuard preshared key
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      umask 077
+      wg genpsk > /etc/wireguard/vps.psk
+      chmod 0600 /etc/wireguard/vps.psk
+    creates: /etc/wireguard/vps.psk
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Generate VPS peer WireGuard keypair when no public key is provided
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      umask 077
+      wg genkey | tee /etc/wireguard/vps-peer.key | wg pubkey > /etc/wireguard/vps-peer.pub
+      chmod 0600 /etc/wireguard/vps-peer.key
+      chmod 0644 /etc/wireguard/vps-peer.pub
+    creates: /etc/wireguard/vps-peer.key
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - moonfin_proxy_wg_peer_public_key | length == 0
+
+- name: Check WireGuard key file presence
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/wireguard/lxc.key
+    - /etc/wireguard/vps.psk
+    - /etc/wireguard/vps-peer.key
+  register: moonfin_proxy_wg_key_stats
+  check_mode: false
+
+- name: Slurp LXC WireGuard private key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/lxc.key
+  register: moonfin_proxy_wg_lxc_key_raw
+  no_log: true
+  when: moonfin_proxy_wg_key_stats.results[0].stat.exists
+
+- name: Slurp LXC WireGuard public key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/lxc.pub
+  register: moonfin_proxy_wg_lxc_pub_raw
+  no_log: true
+  when: moonfin_proxy_wg_key_stats.results[0].stat.exists
+
+- name: Slurp WireGuard preshared key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/vps.psk
+  register: moonfin_proxy_wg_psk_raw
+  no_log: true
+  when: moonfin_proxy_wg_key_stats.results[1].stat.exists
+
+- name: Slurp generated VPS peer private key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/vps-peer.key
+  register: moonfin_proxy_wg_vps_key_raw
+  no_log: true
+  when:
+    - moonfin_proxy_wg_peer_public_key | length == 0
+    - moonfin_proxy_wg_key_stats.results[2].stat.exists
+
+- name: Slurp generated VPS peer public key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/vps-peer.pub
+  register: moonfin_proxy_wg_vps_pub_raw
+  no_log: true
+  when:
+    - moonfin_proxy_wg_peer_public_key | length == 0
+    - moonfin_proxy_wg_key_stats.results[2].stat.exists
+
+- name: Resolve WireGuard key facts
+  ansible.builtin.set_fact:
+    moonfin_proxy_wg_lxc_private_key: >-
+      {{ (moonfin_proxy_wg_lxc_key_raw.content | b64decode | trim)
+      if (moonfin_proxy_wg_lxc_key_raw.content is defined) else '' }}
+    moonfin_proxy_wg_lxc_public_key: >-
+      {{ (moonfin_proxy_wg_lxc_pub_raw.content | b64decode | trim)
+      if (moonfin_proxy_wg_lxc_pub_raw.content is defined) else '' }}
+    moonfin_proxy_wg_psk: >-
+      {{ (moonfin_proxy_wg_psk_raw.content | b64decode | trim)
+      if (moonfin_proxy_wg_psk_raw.content is defined) else '' }}
+    moonfin_proxy_wg_effective_peer_public_key: >-
+      {{ (moonfin_proxy_wg_peer_public_key | trim)
+      if (moonfin_proxy_wg_peer_public_key | length > 0)
+      else ((moonfin_proxy_wg_vps_pub_raw.content | b64decode | trim)
+            if (moonfin_proxy_wg_vps_pub_raw.content is defined) else '') }}
+    moonfin_proxy_wg_vps_private_key: >-
+      {{ '' if (moonfin_proxy_wg_peer_public_key | length > 0)
+      else ((moonfin_proxy_wg_vps_key_raw.content | b64decode | trim)
+            if (moonfin_proxy_wg_vps_key_raw.content is defined) else '') }}
+  no_log: true
+
+- name: Deploy WireGuard interface configuration
+  ansible.builtin.template:
+    src: wg0.conf.j2
+    dest: "/etc/wireguard/{{ moonfin_proxy_wg_interface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart wireguard
+  when:
+    - moonfin_proxy_wg_lxc_private_key | length > 0
+    - moonfin_proxy_wg_psk | length > 0
+    - moonfin_proxy_wg_effective_peer_public_key | length > 0
+
+- name: Deploy ready-to-use VPS WireGuard config or peer snippet
+  ansible.builtin.template:
+    src: vps-wg0.conf.j2
+    dest: "/etc/wireguard/vps-{{ moonfin_proxy_wg_interface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when:
+    - moonfin_proxy_wg_lxc_public_key | length > 0
+    - moonfin_proxy_wg_psk | length > 0
+
+- name: Check if WireGuard interface config exists
+  ansible.builtin.stat:
+    path: "/etc/wireguard/{{ moonfin_proxy_wg_interface }}.conf"
+  register: moonfin_proxy_wg_conf_stat
+  check_mode: false
+
+- name: Enable and start WireGuard tunnel service
+  ansible.builtin.systemd_service:
+    name: "wg-quick@{{ moonfin_proxy_wg_interface }}"
+    enabled: true
+    state: started
+  when: not ansible_check_mode or moonfin_proxy_wg_conf_stat.stat.exists

@@ -6,11 +6,15 @@ platforms = ["linux-aarch64", "linux-64"]
 version = "0.1.0"
 
 [tasks]
+validate = "python inventory/validate.py inventory/homelab.example.yml"
+lint = "ruff check . && cd ansible && ansible-lint playbooks/ roles/"
+fmt-check = "tofu -chdir=opentofu fmt -check -recursive"
+inventory-check = { cmd = "python inventories/homelab.py --list > /dev/null && ansible-playbook --syntax-check playbooks/site.yml", cwd = "ansible", env = { HOMELAB_INVENTORY = "../inventory/homelab.example.yml" } }
 
 [dependencies]
 ansible = ">=14.5.0,<15"
 opentofu = ">=1.13.4,<2"
-python = ">=3.15.2,<3.16"
+python = ">=3.12,<3.14"
 ansible-core = ">=2.21.5,<3"
 ansible-lint = ">=26.10.1,<27"
 ruff = ">=0.17.3,<0.18"

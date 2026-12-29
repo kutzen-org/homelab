@@ -37,8 +37,37 @@ variable "memory_mb" {
   default     = 2048
 }
 
+variable "disk_size_gb" {
+  description = "Optional root OS disk size in GB (resizes the cloned template disk when set)"
+  type        = number
+  default     = null
+}
+
+variable "disk_interface" {
+  description = "Proxmox disk interface for the root OS disk (must match template disk interface)"
+  type        = string
+  default     = "scsi0"
+}
+
+variable "data_disk" {
+  description = "Optional secondary Proxmox virtual disk to attach (e.g. bulk media datastore)"
+  type = object({
+    datastore_id = string
+    size_gb      = number
+    interface    = optional(string, "scsi1")
+    file_format  = optional(string, "qcow2")
+  })
+  default = null
+}
+
 variable "started" {
   description = "Whether to start the VM after provisioning"
+  type        = bool
+  default     = true
+}
+
+variable "on_boot" {
+  description = "Whether to start the VM automatically when the Proxmox node boots"
   type        = bool
   default     = true
 }
@@ -65,6 +94,12 @@ variable "vlan_id" {
   description = "Optional 802.1Q VLAN tag"
   type        = number
   default     = null
+}
+
+variable "nic_firewall" {
+  description = "Enable Proxmox VE firewall on the VM primary NIC (firewall=1)"
+  type        = bool
+  default     = false
 }
 
 variable "datastore_id" {

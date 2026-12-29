@@ -1,0 +1,44 @@
+# Starter TRaSH Guides configuration for Recyclarr v9.
+# Deployed with force: false so manual edits on the host are preserved.
+# Preview/test with: sudo podman exec recyclarr recyclarr sync --preview
+
+sonarr:
+  main-sonarr:
+    base_url: http://sonarr:8989
+    api_key: !secret sonarr_api_key
+
+    quality_definition:
+      type: series
+
+    quality_profiles:
+      - trash_id: 72dae194fc92bf828f32cde7744e51a1 # WEB-1080p
+        reset_unmatched_scores:
+          enabled: true
+
+    media_naming:
+      series: default
+      season: default
+      episodes:
+        rename: true
+        standard: default
+        daily: default
+        anime: default
+
+radarr:
+  main-radarr:
+    base_url: http://radarr:7878
+    api_key: !secret radarr_api_key
+
+    quality_definition:
+      type: movie
+
+    quality_profiles:
+      - trash_id: d1d67249d3890e49bc12e275d989a7e9 # HD Bluray + WEB
+        reset_unmatched_scores:
+          enabled: true
+
+    media_naming:
+      folder: default
+      movie:
+        rename: true
+        standard: default

@@ -1,0 +1,332 @@
+---
+- name: Use explicit CF_API_TOKEN override when provided
+  ansible.builtin.set_fact:
+    moonfin_proxy_cf_api_token: "{{ moonfin_proxy_cf_api_token_override }}"
+  when: moonfin_proxy_cf_api_token_override | length > 0
+  no_log: true
+
+- name: Fetch CF_API_TOKEN from OpenBao KV-v2
+  ansible.builtin.uri:
+    url: "{{ moonfin_proxy_openbao_addr | regex_replace('/$', '') }}/v1/{{ moonfin_proxy_openbao_mount }}/data/{{ moonfin_proxy_openbao_secret_path }}"
+    method: GET
+    headers:
+      X-Vault-Token: "{{ moonfin_proxy_openbao_token }}"
+    return_content: true
+    status_code: 200
+  register: moonfin_proxy_openbao_response
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  no_log: true
+  when: moonfin_proxy_cf_api_token_override | length == 0
+
+- name: Extract trimmed CF_API_TOKEN from OpenBao response
+  ansible.builtin.set_fact:
+    moonfin_proxy_cf_api_token: >-
+      {{
+        (moonfin_proxy_openbao_response.json.data.data | dict2items
+         | selectattr('key', 'match', '^\s*' ~ (moonfin_proxy_openbao_secret_key | regex_escape) ~ '\s*$')
+         | map(attribute='value')
+         | first
+         | default('')) | trim
+      }}
+  when:
+    - moonfin_proxy_cf_api_token_override | length == 0
+    - moonfin_proxy_openbao_response.json is defined
+  no_log: true
+
+- name: Extract trimmed ACME email from OpenBao response when not set
+  ansible.builtin.set_fact:
+    moonfin_proxy_acme_email: >-
+      {{
+        (moonfin_proxy_openbao_response.json.data.data | dict2items
+         | selectattr('key', 'match', '^\s*' ~ (moonfin_proxy_openbao_email_key | regex_escape) ~ '\s*$')
+         | map(attribute='value')
+         | first
+         | default('')) | trim
+      }}
+  when:
+    - moonfin_proxy_acme_email | length == 0
+    - moonfin_proxy_openbao_email_key | length > 0
+    - moonfin_proxy_openbao_response.json is defined
+  no_log: true
+
+- name: Verify CF_API_TOKEN was resolved
+  ansible.builtin.assert:
+    that:
+      - moonfin_proxy_cf_api_token | default('') | length > 0
+    fail_msg: >-
+      CF_API_TOKEN could not be retrieved from OpenBao path
+      {{ moonfin_proxy_openbao_mount }}/data/{{ moonfin_proxy_openbao_secret_path }}
+      (key {{ moonfin_proxy_openbao_secret_key }}).
+    quiet: true
+  no_log: true
+
+- name: Ensure caddy system group exists
+  ansible.builtin.group:
+    name: caddy
+    system: true
+    state: present
+
+- name: Ensure caddy system user exists
+  ansible.builtin.user:
+    name: caddy
+    group: caddy
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/caddy
+    create_home: false
+    state: present
+
+- name: Check if caddy system user already exists
+  ansible.builtin.getent:
+    database: passwd
+    key: caddy
+    fail_key: false
+  register: moonfin_proxy_caddy_passwd
+  check_mode: false
+
+- name: Create Caddy directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: >-
+      {{ item.owner
+      if (item.owner != 'caddy' or not ansible_check_mode
+          or ((moonfin_proxy_caddy_passwd.ansible_facts.getent_passwd | default({})).get('caddy') is not none))
+      else omit }}
+    group: >-
+      {{ item.group
+      if (item.group != 'caddy' or not ansible_check_mode
+          or ((moonfin_proxy_caddy_passwd.ansible_facts.getent_passwd | default({})).get('caddy') is not none))
+      else omit }}
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "/etc/caddy", owner: "root", group: "root", mode: "0755" }
+    - { path: "/var/lib/caddy", owner: "caddy", group: "caddy", mode: "0750" }
+    - { path: "/var/log/caddy", owner: "caddy", group: "caddy", mode: "0750" }
+    - { path: "/etc/systemd/system/caddy.service.d", owner: "root", group: "root", mode: "0755" }
+
+- name: Ensure Caddy access log files exist
+  ansible.builtin.copy:
+    content: ""
+    dest: "/var/log/caddy/{{ item }}-access.log"
+    force: false
+    mode: "0640"
+  loop: "{{ ['media'] + (moonfin_proxy_extra_sites | map(attribute='name') | list) }}"
+
+- name: Ensure Caddy access log files have caddy ownership
+  ansible.builtin.file:
+    path: "/var/log/caddy/{{ item }}-access.log"
+    state: file
+    owner: caddy
+    group: caddy
+    mode: "0640"
+  loop: "{{ ['media'] + (moonfin_proxy_extra_sites | map(attribute='name') | list) }}"
+  when: >-
+    not ansible_check_mode
+    or ((moonfin_proxy_caddy_passwd.ansible_facts.getent_passwd | default({})).get('caddy') is not none)
+
+- name: Check installed Caddy binary version
+  ansible.builtin.command:
+    cmd: "{{ moonfin_proxy_caddy_binary }} version"
+  register: moonfin_proxy_caddy_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Check installed Caddy Cloudflare DNS module
+  ansible.builtin.command:
+    cmd: "{{ moonfin_proxy_caddy_binary }} list-modules"
+  register: moonfin_proxy_caddy_modules_check
+  changed_when: false
+  failed_when: false
+
+- name: Determine if Caddy binary build is required
+  ansible.builtin.set_fact:
+    moonfin_proxy_caddy_needs_build: >-
+      {{
+        moonfin_proxy_caddy_version_check.rc != 0
+        or not (moonfin_proxy_caddy_version_check.stdout | trim).startswith(moonfin_proxy_caddy_version)
+        or 'dns.providers.cloudflare' not in (moonfin_proxy_caddy_modules_check.stdout | default(''))
+      }}
+
+- name: Build pinned Caddy binary with caddy-dns/cloudflare via xcaddy
+  when:
+    - moonfin_proxy_caddy_needs_build | bool
+    - not ansible_check_mode
+  block:
+    - name: Create temporary Caddy build directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - /var/tmp/caddy-build
+        - /var/tmp/caddy-build/xcaddy
+        - /var/tmp/caddy-build/gopath
+        - /var/tmp/caddy-build/gocache
+        - /var/tmp/caddy-build/tmp
+
+    - name: Download pinned Go toolchain tarball
+      ansible.builtin.get_url:
+        url: "https://go.dev/dl/go{{ moonfin_proxy_go_version }}.linux-amd64.tar.gz"
+        dest: "/var/tmp/caddy-build/go.tar.gz"
+        checksum: "sha256:{{ moonfin_proxy_go_sha256 }}"
+        mode: "0600"
+
+    - name: Download pinned xcaddy tarball
+      ansible.builtin.get_url:
+        url: >-
+          {{
+            'https://github.com/caddyserver/xcaddy/releases/download/v'
+            ~ moonfin_proxy_xcaddy_version
+            ~ '/xcaddy_' ~ moonfin_proxy_xcaddy_version ~ '_linux_amd64.tar.gz'
+          }}
+        dest: "/var/tmp/caddy-build/xcaddy.tar.gz"
+        checksum: "sha512:{{ moonfin_proxy_xcaddy_sha512 }}"
+        mode: "0600"
+
+    - name: Unpack Go toolchain
+      ansible.builtin.unarchive:
+        src: /var/tmp/caddy-build/go.tar.gz
+        dest: /var/tmp/caddy-build
+        remote_src: true
+
+    - name: Unpack xcaddy binary
+      ansible.builtin.unarchive:
+        src: /var/tmp/caddy-build/xcaddy.tar.gz
+        dest: /var/tmp/caddy-build/xcaddy
+        remote_src: true
+
+    - name: Compile Caddy with pinned Cloudflare DNS module
+      ansible.builtin.command:
+        cmd: >-
+          /var/tmp/caddy-build/xcaddy/xcaddy build {{ moonfin_proxy_caddy_version }}
+          --with github.com/caddy-dns/cloudflare@{{ moonfin_proxy_cloudflare_plugin_version }}
+          --output /var/tmp/caddy-build/caddy
+      environment:
+        PATH: "/var/tmp/caddy-build/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        GOPATH: "/var/tmp/caddy-build/gopath"
+        GOCACHE: "/var/tmp/caddy-build/gocache"
+        TMPDIR: "/var/tmp/caddy-build/tmp"
+        GOMEMLIMIT: "400MiB"
+        GOGC: "50"
+        GOMAXPROCS: "1"
+        GOFLAGS: "-p=1"
+      changed_when: true
+
+    - name: Install compiled Caddy binary
+      ansible.builtin.copy:
+        src: /var/tmp/caddy-build/caddy
+        dest: "{{ moonfin_proxy_caddy_binary }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart caddy
+  always:
+    - name: Clean up temporary Caddy build directory
+      ansible.builtin.file:
+        path: /var/tmp/caddy-build
+        state: absent
+
+- name: Deploy Caddy environment file with Cloudflare DNS-01 token
+  ansible.builtin.copy:
+    dest: /etc/caddy/caddy.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: "CF_API_TOKEN={{ moonfin_proxy_cf_api_token }}\n"
+  no_log: true
+  notify: Restart caddy
+
+- name: Deploy Caddy systemd service unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/caddy.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Caddy Reverse Proxy (isolated moonfin-proxy)
+      Documentation=https://caddyserver.com/docs/
+      After=network-online.target nftables.service
+      Wants=network-online.target
+
+      [Service]
+      Type=notify
+      ExecStart={{ moonfin_proxy_caddy_binary }} run --config /etc/caddy/Caddyfile
+      ExecReload={{ moonfin_proxy_caddy_binary }} reload --config /etc/caddy/Caddyfile --force
+      TimeoutStopSec=5s
+      LimitNOFILE=1048576
+      Restart=on-failure
+
+      [Install]
+      WantedBy=multi-user.target
+  register: moonfin_proxy_caddy_unit
+  notify: Restart caddy
+
+- name: Deploy hardened Caddy systemd drop-in override
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/caddy.service.d/hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      User=caddy
+      Group=caddy
+      EnvironmentFile=/etc/caddy/caddy.env
+      NoNewPrivileges=true
+      PrivateTmp=true
+      ProtectSystem=strict
+      ProtectHome=true
+      ReadWritePaths=/var/lib/caddy /var/log/caddy
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+      ProtectKernelTunables=true
+      ProtectKernelModules=true
+      ProtectControlGroups=true
+      LockPersonality=true
+      RestrictRealtime=true
+      RestrictSUIDSGID=true
+      UMask=0027
+      PrivateDevices=true
+      RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+  register: moonfin_proxy_caddy_dropin
+  notify: Restart caddy
+
+- name: Reload systemd daemon when Caddy unit or drop-in changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: moonfin_proxy_caddy_unit.changed or moonfin_proxy_caddy_dropin.changed
+
+- name: Deploy Caddyfile for Moonfin proxy
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /etc/caddy/Caddyfile
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Validate and reload caddy
+
+- name: Validate Caddyfile syntax
+  ansible.builtin.command:
+    cmd: "{{ moonfin_proxy_caddy_binary }} validate --config /etc/caddy/Caddyfile --envfile /etc/caddy/caddy.env"
+  changed_when: false
+  when: not ansible_check_mode or moonfin_proxy_caddy_version_check.rc == 0
+
+- name: Check if caddy.service unit exists
+  ansible.builtin.stat:
+    path: /etc/systemd/system/caddy.service
+  register: moonfin_proxy_caddy_unit_stat
+  check_mode: false
+
+- name: Ensure Caddy service is enabled and started
+  ansible.builtin.systemd_service:
+    name: caddy
+    enabled: true
+    state: started
+  when: not ansible_check_mode or moonfin_proxy_caddy_unit_stat.stat.exists

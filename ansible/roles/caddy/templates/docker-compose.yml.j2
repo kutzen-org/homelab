@@ -1,20 +1,14 @@
 services:
   caddy:
-    image: caddy:latest
+    image: {{ caddy_cloudflare_image if caddy_tls_mode == 'cloudflare' else ('docker.io/library/caddy:' ~ caddy_version ~ '-alpine') }}
     container_name: caddy
+    network_mode: host
     restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+{% if caddy_tls_mode == 'cloudflare' %}
+    environment:
+      - {{ ('CLOUDFLARE_API_TOKEN=' ~ caddy_cloudflare_api_token) | to_json }}
+{% endif %}
     volumes:
-      - {{ caddy_base_dir }}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - {{ caddy_etc_dir }}:/etc/caddy:ro
       - {{ caddy_data_dir }}:/data
       - {{ caddy_config_dir }}:/config
-    networks:
-      - caddy-network
-
-networks:
-  caddy-network:
-    name: caddy-network
-    driver: bridge

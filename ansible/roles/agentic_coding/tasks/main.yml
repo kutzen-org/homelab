@@ -4,6 +4,7 @@
     name: "{{ agent_packages }}"
     state: present
     update_cache: true
+    cache_valid_time: 3600
 
 - name: Create projects directory for active repositories
   ansible.builtin.file:
@@ -13,13 +14,23 @@
     group: "{{ agent_user }}"
     mode: "0755"
 
+- name: Download uv installer script
+  when: uv_install
+  ansible.builtin.get_url:
+    url: https://astral.sh/uv/install.sh
+    dest: /tmp/install-uv.sh
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: "0700"
+
 - name: Install uv python package manager
   when: uv_install
-  ansible.builtin.shell:
-    cmd: "curl -LsSf https://astral.sh/uv/install.sh | sh"
+  ansible.builtin.command:
+    cmd: sh /tmp/install-uv.sh
     creates: "{{ agent_home_dir }}/.local/bin/uv"
   environment:
     HOME: "{{ agent_home_dir }}"
+  become: true
   become_user: "{{ agent_user }}"
 
 - name: Ensure uv binary is globally available
@@ -30,13 +41,23 @@
     state: link
     force: true
 
+- name: Download pixi installer script
+  when: pixi_install
+  ansible.builtin.get_url:
+    url: https://pixi.sh/install.sh
+    dest: /tmp/install-pixi.sh
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: "0700"
+
 - name: Install pixi environment manager
   when: pixi_install
-  ansible.builtin.shell:
-    cmd: "curl -fsSL https://pixi.sh/install.sh | bash"
+  ansible.builtin.command:
+    cmd: bash /tmp/install-pixi.sh
     creates: "{{ agent_home_dir }}/.pixi/bin/pixi"
   environment:
     HOME: "{{ agent_home_dir }}"
+  become: true
   become_user: "{{ agent_user }}"
 
 - name: Ensure pixi binary is globally available
@@ -47,17 +68,30 @@
     state: link
     force: true
 
-- name: Install Antigravity agent CLI and SDK
+- name: Create dedicated virtual environment for Antigravity SDK
   when: antigravity_install
   ansible.builtin.command:
-    cmd: "uv tool install google-antigravity"
+    cmd: "{{ agent_home_dir }}/.local/bin/uv venv {{ agent_venv_dir }}"
+    creates: "{{ agent_venv_dir }}/bin/python"
   environment:
     HOME: "{{ agent_home_dir }}"
-    PATH: "{{ agent_home_dir }}/.local/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+    PATH: "{{ agent_home_dir }}/.local/bin:{{ agent_home_dir }}/.pixi/bin:/usr/local/bin:/usr/bin:/bin"
+  become: true
+  become_user: "{{ agent_user }}"
+
+- name: Install Antigravity SDK into dedicated virtual environment
+  when: antigravity_install
+  ansible.builtin.command:
+    cmd: "{{ agent_home_dir }}/.local/bin/uv pip install --python {{ agent_venv_dir }}/bin/python google-antigravity"
+  environment:
+    HOME: "{{ agent_home_dir }}"
+    PATH: "{{ agent_home_dir }}/.local/bin:{{ agent_home_dir }}/.pixi/bin:/usr/local/bin:/usr/bin:/bin"
+  become: true
   become_user: "{{ agent_user }}"
   register: agy_install_result
-  changed_when: "'Installed' in agy_install_result.stdout or 'Upgraded' in agy_install_result.stdout"
-  failed_when: false
+  changed_when: >-
+    'Installed' in (agy_install_result.stdout ~ agy_install_result.stderr)
+    or 'Upgraded' in (agy_install_result.stdout ~ agy_install_result.stderr)
 
 - name: Configure Antigravity environment variables in user profile
   ansible.builtin.blockinfile:

@@ -1,22 +1,40 @@
 # Declarative Inventory Path (defaults to ../inventory/homelab.example.yml)
 # Point to your private config repository in production:
-inventory_path = "../homelab-config/homelab.yml"
+inventory_path = "../../homelab-config/homelab.yml"
 
 # Proxmox API Credentials (can also be supplied via PROXMOX_VE_ENDPOINT / PROXMOX_VE_API_TOKEN)
 proxmox_endpoint  = "https://pve.example.internal:8006/"
 proxmox_api_token = "terraform@pve!automation=00000000-0000-0000-0000-000000000000"
 proxmox_insecure  = false
+# proxmox_ssh_nodes = {
+#   node-01 = "10.0.10.11"
+# }
 
-# OpenBao Secrets Integration
+# OpenTofu Native State Encryption
+# Pass via environment variable (do not commit):
+#   export TF_VAR_state_encryption_passphrase="<32+ char passphrase>"
+# Cloudflare R2 credentials (used with backend.hcl):
+#   export AWS_ACCESS_KEY_ID="<r2-access-key-id>"
+#   export AWS_SECRET_ACCESS_KEY="<r2-secret-access-key>"
+
+# OpenBao Secrets Integration (ephemeral Tailscale OAuth client credentials)
 # Pass your token via: export VAULT_TOKEN="s.xxxx"
-use_openbao                 = true
-openbao_address             = "https://vault.example.internal"
-openbao_mount               = "kv"
-openbao_tailscale_path      = "homelab/tailscale"
-openbao_tailscale_key_field = "auth_key"
+use_openbao                          = true
+openbao_address                      = "https://vault.example.internal"
+openbao_mount                        = "kv"
+openbao_tailscale_path               = "homelab/tailscale"
+openbao_tailscale_oauth_id_field     = "oauth_client_id"
+openbao_tailscale_oauth_secret_field = "oauth_client_secret"
 
-# Fallback pre-auth key (leave empty when using OpenBao)
-tailscale_auth_key = ""
+# Tailscale per-VM single-use auth key settings
+tailscale_tailnet          = "-"
+tailscale_enable_auth_keys = true
+tailscale_auth_key_expiry  = 3600
+
+# Fallback OAuth client credentials (used when use_openbao = false; prefer env vars
+# TAILSCALE_OAUTH_CLIENT_ID / TAILSCALE_OAUTH_CLIENT_SECRET)
+# tailscale_oauth_client_id     = ""
+# tailscale_oauth_client_secret = ""
 
 # SSH Key to inject into cloud-init user (ansible)
 ssh_public_key_path = "~/.ssh/id_ed25519.pub"

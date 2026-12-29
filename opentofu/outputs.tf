@@ -13,3 +13,14 @@ output "provisioned_vms" {
     }
   }
 }
+
+output "provisioned_lxcs" {
+  description = "Map of provisioned LXC containers with CTID and assigned node"
+  value = {
+    for k, v in module.lxcs : k => {
+      id        = v.id
+      vm_id     = v.vm_id
+      node_name = v.node_name
+    }
+  }
+}

@@ -1,50 +1,264 @@
+{% if caddy_tls_mode != 'internal' %}
 {
     email {{ caddy_email }}
 }
 
+{% endif %}
+{% if caddy_tls_mode == 'cloudflare' %}
+*.{{ caddy_domain }} {
+    tls {
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+        resolvers 1.1.1.1
+    }
+
+{% if media_host | length > 0 %}
+    # Media Streaming (Jellyfin)
+    @media host media.{{ caddy_domain }}
+    handle @media {
+        reverse_proxy {{ media_host }}:8096
+    }
+
+    # Media Requests & Discovery (Seerr)
+    @seerr host seerr.{{ caddy_domain }}
+    handle @seerr {
+        reverse_proxy {{ media_host }}:5055
+    }
+
+    # Book & Audio Library (BookOrbit)
+    @books host books.{{ caddy_domain }}
+    handle @books {
+        reverse_proxy {{ media_host }}:8787
+    }
+
+    # Indexers & Automation
+    @radarr host radarr.{{ caddy_domain }}
+    handle @radarr {
+        reverse_proxy {{ media_host }}:7878
+    }
+
+    @sonarr host sonarr.{{ caddy_domain }}
+    handle @sonarr {
+        reverse_proxy {{ media_host }}:8989
+    }
+
+    @lidarr host lidarr.{{ caddy_domain }}
+    handle @lidarr {
+        reverse_proxy {{ media_host }}:8686
+    }
+
+    @kima host kima.{{ caddy_domain }}
+    handle @kima {
+        reverse_proxy {{ media_host }}:3030
+    }
+
+    @prowlarr host prowlarr.{{ caddy_domain }}
+    handle @prowlarr {
+        reverse_proxy {{ media_host }}:9696
+    }
+
+    @qbt host qbt.{{ caddy_domain }}
+    handle @qbt {
+        reverse_proxy {{ media_host }}:8080
+    }
+
+    @dispatcharr host dispatcharr.{{ caddy_domain }}
+    handle @dispatcharr {
+        reverse_proxy {{ media_host }}:9191
+    }
+
+    @jellyball host jellyball.{{ caddy_domain }}
+    handle @jellyball {
+        reverse_proxy {{ media_host }}:8000
+    }
+
+    @tracearr host tracearr.{{ caddy_domain }}
+    handle @tracearr {
+        reverse_proxy {{ media_host }}:3001
+    }
+
+    @notifiarr host notifiarr.{{ caddy_domain }}
+    handle @notifiarr {
+        reverse_proxy {{ media_host }}:5454
+    }
+
+    @recyclarr host recyclarr.{{ caddy_domain }}
+    handle @recyclarr {
+        reverse_proxy {{ media_host }}:7982
+    }
+
+    @maintainerr host maintainerr.{{ caddy_domain }}
+    handle @maintainerr {
+        reverse_proxy {{ media_host }}:6246
+    }
+
+    @bazarr host bazarr.{{ caddy_domain }}
+    handle @bazarr {
+        reverse_proxy {{ media_host }}:6767
+    }
+
+    @cleanuparr host cleanuparr.{{ caddy_domain }}
+    handle @cleanuparr {
+        reverse_proxy {{ media_host }}:11011
+    }
+
+{% endif %}
+{% if photos_host | length > 0 %}
+    # Photos & Video Backup (Immich)
+    @photos host photos.{{ caddy_domain }}
+    handle @photos {
+        reverse_proxy {{ photos_host }}:2283 {
+            # Streaming & large file upload support
+            transport http {
+                response_header_timeout 300s
+            }
+        }
+    }
+
+{% endif %}
+{% if sync_host | length > 0 %}
+    # Continuous File Sync (Syncthing)
+    @sync host sync.{{ caddy_domain }}
+    handle @sync {
+        reverse_proxy {{ sync_host }}:8384
+    }
+
+{% endif %}
+    handle {
+        abort
+    }
+}
+{% else %}
+{% if media_host | length > 0 %}
 # Media Streaming (Jellyfin)
 media.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:8096
 }
 
-# Media Requests (Jellyseerr)
-requests.{{ caddy_domain }} {
+# Media Requests & Discovery (Seerr)
+seerr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:5055
 }
 
 # Book & Audio Library (BookOrbit)
 books.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:8787
 }
 
 # Indexers & Automation
 radarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:7878
 }
 
 sonarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:8989
 }
 
 lidarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:8686
 }
 
 kima.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:3030
 }
 
 prowlarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ media_host }}:9696
 }
 
-# Observability & Metrics (Grafana)
-grafana.{{ caddy_domain }} {
-    reverse_proxy {{ monitoring_host }}:3000
+qbt.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:8080
 }
 
+dispatcharr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:9191
+}
+
+jellyball.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:8000
+}
+
+tracearr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:3001
+}
+
+notifiarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:5454
+}
+
+recyclarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:7982
+}
+
+maintainerr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:6246
+}
+
+bazarr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:6767
+}
+
+cleanuparr.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:11011
+}
+
+{% endif %}
+{% if photos_host | length > 0 %}
 # Photos & Video Backup (Immich)
 photos.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ photos_host }}:2283 {
         # Streaming & large file upload support
         transport http {
@@ -53,7 +267,14 @@ photos.{{ caddy_domain }} {
     }
 }
 
+{% endif %}
+{% if sync_host | length > 0 %}
 # Continuous File Sync (Syncthing)
 sync.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
     reverse_proxy {{ sync_host }}:8384
 }
+{% endif %}
+{% endif %}

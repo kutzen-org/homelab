@@ -3,12 +3,12 @@ agent_user: "ansible"
 agent_home_dir: "/home/{{ agent_user }}"
 agent_projects_dir: "{{ agent_home_dir }}/projects"
 agent_config_dir: "{{ agent_home_dir }}/.gemini/antigravity"
+agent_venv_dir: "{{ agent_home_dir }}/.venvs/antigravity"
 
 # Toolchains to install
 uv_install: true
 pixi_install: true
 antigravity_install: true
-apm_install: true
 
 # Developer and build packages
 agent_packages:

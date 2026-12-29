@@ -8,7 +8,7 @@ services:
     environment:
       - DB_HOSTNAME=immich_postgres
       - DB_USERNAME={{ immich_db_user }}
-      - DB_PASSWORD={{ immich_db_password }}
+      - {{ ('DB_PASSWORD=' ~ immich_db_password) | to_json }}
       - DB_DATABASE_NAME={{ immich_db_name }}
       - REDIS_HOSTNAME=immich_redis
       - TZ={{ immich_tz }}
@@ -41,11 +41,12 @@ services:
 
   database:
     container_name: immich_postgres
-    image: docker.io/tensorchord/pgvecto-rs:pg16-v0.2.1
+    image: {{ immich_postgres_image }}
     environment:
-      POSTGRES_PASSWORD: {{ immich_db_password }}
+      POSTGRES_PASSWORD: {{ immich_db_password | to_json }}
       POSTGRES_USER: {{ immich_db_user }}
       POSTGRES_DB: {{ immich_db_name }}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
     volumes:
       - {{ immich_db_dir }}:/var/lib/postgresql/data
     restart: unless-stopped

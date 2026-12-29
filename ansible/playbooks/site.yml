@@ -1,9 +1,16 @@
 ---
 # Master Homelab Orchestration Playbook
-- import_playbook: baseline.yml
-- import_playbook: arr.yml
-- import_playbook: immich.yml
-- import_playbook: syncthing.yml
-- import_playbook: observability.yml
-- import_playbook: agentic_coding.yml
-- import_playbook: caddy.yml
+- name: Apply baseline OS and Podman configuration
+  ansible.builtin.import_playbook: baseline.yml
+- name: Deploy media management (*arr stack)
+  ansible.builtin.import_playbook: arr.yml
+- name: Deploy Immich photo management
+  ansible.builtin.import_playbook: immich.yml
+- name: Deploy Syncthing file synchronization
+  ansible.builtin.import_playbook: syncthing.yml
+- name: Configure agentic coding workstation
+  ansible.builtin.import_playbook: agentic_coding.yml
+- name: Deploy Caddy ingress reverse proxy
+  ansible.builtin.import_playbook: caddy.yml
+- name: Deploy isolated Moonfin public reverse proxy
+  ansible.builtin.import_playbook: moonfin_proxy.yml

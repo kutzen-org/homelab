@@ -1,0 +1,11 @@
+[Interface]
+Address = {{ moonfin_proxy_wg_address }}
+PrivateKey = {{ moonfin_proxy_wg_lxc_private_key }}
+SaveConfig = false
+
+[Peer]
+PublicKey = {{ moonfin_proxy_wg_effective_peer_public_key }}
+PresharedKey = {{ moonfin_proxy_wg_psk }}
+Endpoint = {{ moonfin_proxy_wg_endpoint_host }}:{{ moonfin_proxy_wg_endpoint_port }}
+AllowedIPs = {{ moonfin_proxy_wg_peer_ip }}/32
+PersistentKeepalive = {{ moonfin_proxy_wg_persistent_keepalive }}

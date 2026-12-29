@@ -1,13 +1,22 @@
 ---
 caddy_base_dir: "/opt/caddy"
+caddy_etc_dir: "{{ caddy_base_dir }}/etc"
 caddy_config_dir: "{{ caddy_base_dir }}/config"
 caddy_data_dir: "{{ caddy_base_dir }}/data"
 
-caddy_domain: "{{ lookup('env', 'HOMELAB_DOMAIN') | default('homelab.internal', true) }}"
+caddy_version: "2.9"
+caddy_domain: "{{ lookup('env', 'HOMELAB_DOMAIN') | default(homelab_domain | default('homelab.internal', true), true) }}"
 caddy_email: "{{ lookup('env', 'ACME_EMAIL') | default('admin@example.com', true) }}"
+caddy_dns_provider: "{{ lookup('env', 'CADDY_DNS_PROVIDER') | default('cloudflare', true) }}"
+caddy_tls_mode: >-
+  {{- 'internal' if (caddy_domain.endswith('.internal') or caddy_domain.endswith('.lan'))
+  else ('cloudflare' if caddy_dns_provider == 'cloudflare' else 'acme') -}}
 
-# Target Backend Hostnames (resolving over Tailscale MagicDNS or LAN)
-media_host: "media-01"
-monitoring_host: "mon-01"
-photos_host: "photos-01"
-sync_host: "sync-01"
+# Cloudflare DNS-01 credentials (required when caddy_tls_mode == 'cloudflare')
+caddy_cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('', true) }}"
+caddy_cloudflare_image: "localhost/caddy-cloudflare:{{ caddy_version }}"
+
+# Target Backend Hostnames (derived dynamically from inventory groups)
+media_host: "{{ (groups['arr_stack'] | default([]) | first) | default('') }}"
+photos_host: "{{ (groups['immich'] | default([]) | first) | default('') }}"
+sync_host: "{{ (groups['syncthing'] | default([]) | first) | default('') }}"

@@ -6,9 +6,10 @@ immich_model_cache_dir: "/data/immich/model-cache"
 
 immich_port: 2283
 immich_version: "release"
+immich_postgres_image: "ghcr.io/immich-app/postgres:19-vectorchord1.5.0"
 immich_tz: "UTC"
 
 immich_db_user: "postgres"
 immich_db_name: "immich"
-# Override in production via environment or OpenBao
-immich_db_password: "{{ lookup('env', 'IMMICH_DB_PASSWORD') | default('changeme_generate_random_password', true) }}"
+# Must be provided via environment or OpenBao
+immich_db_password: "{{ lookup('env', 'IMMICH_DB_PASSWORD') }}"

@@ -1,0 +1,93 @@
+{
+	admin 127.0.0.1:2019
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+{% if moonfin_proxy_wg_enabled | bool and moonfin_proxy_wg_proxy_protocol | bool %}
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				allow {{ moonfin_proxy_wg_peer_ip }}/32
+				fallback_policy skip
+			}
+			tls
+		}
+{% endif %}
+{% if moonfin_proxy_wg_enabled | bool %}
+		trusted_proxies static {{ moonfin_proxy_wg_peer_ip }}/32
+{% endif %}
+	}
+{% if moonfin_proxy_acme_email | length > 0 %}
+	email {{ moonfin_proxy_acme_email }}
+{% endif %}
+}
+
+{{ moonfin_proxy_domain }} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		propagation_delay 30s
+		propagation_timeout -1
+	}
+
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/media-access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format json
+	}
+
+	# Block Jellyfin admin, setup & API doc routes (case-insensitive for ASP.NET Core)
+	@blocked path_regexp (?i)^/(dashboard|system/configuration|plugins|scheduledtasks|users/new|startup|library/virtualfolders|configurationpage|environment|api-docs|swagger)(/|$)
+	respond @blocked 403
+
+	# Send bare browser visits straight to Moonfin Web
+	@root path /
+	redir @root /Moonfin/Web/ 302
+
+	# Preserve /Moonfin/ (including Seerr proxy & Watch Party) and API routes
+	reverse_proxy {{ moonfin_proxy_upstream_ip }}:{{ moonfin_proxy_upstream_port }} {
+		flush_interval -1
+	}
+}
+{% for site in moonfin_proxy_extra_sites %}
+
+{{ site.domain }} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		propagation_delay 30s
+		propagation_timeout -1
+	}
+
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/{{ site.name }}-access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format json
+	}
+{% if site.blocked_path_regexp | default('') | length > 0 %}
+
+	@blocked path_regexp {{ site.blocked_path_regexp }}
+	respond @blocked 403
+{% endif %}
+
+	reverse_proxy {{ site.upstream_ip }}:{{ site.upstream_port }} {
+		flush_interval {{ site.flush_interval | default(-1) }}
+	}
+}
+{% endfor %}

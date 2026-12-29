@@ -5,6 +5,7 @@ Reads the declarative YAML inventory from HOMELAB_INVENTORY
 (default: ../inventory/homelab.example.yml) and outputs inventory JSON.
 """
 import argparse
+import ipaddress
 import json
 import os
 import subprocess
@@ -17,7 +18,9 @@ except ImportError:
     # If invoked from an environment lacking PyYAML (e.g. conda base), re-exec with system Python
     for py in ["/usr/bin/python3", "/usr/local/bin/python3"]:
         if os.path.exists(py) and sys.executable != py:
-            res = subprocess.run([py, __file__] + sys.argv[1:], capture_output=False)
+            res = subprocess.run(
+                [py, __file__] + sys.argv[1:], check=False, capture_output=False
+            )
             sys.exit(res.returncode)
     sys.stderr.write("Error: PyYAML is required. Please install via: pip install pyyaml or sudo apt install python3-yaml\n")
     sys.exit(1)
@@ -39,16 +42,28 @@ def find_homelab_yaml():
 def build_inventory():
     yml_path = find_homelab_yaml()
     if not yml_path:
-        return {"_meta": {"hostvars": {}}, "all": {"hosts": []}}
+        env_path = os.environ.get("HOMELAB_INVENTORY", "../inventory/homelab.example.yml")
+        sys.stderr.write(f"Error: Inventory file not found: {env_path}\n")
+        sys.exit(1)
 
     with open(yml_path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
 
+    cluster = data.get("cluster", {})
     inventory = {
         "_meta": {"hostvars": {}},
-        "all": {"hosts": [], "children": ["nodes", "workloads"]},
+        "all": {
+            "hosts": [],
+            "children": ["nodes", "workloads"],
+            "vars": {
+                "homelab_cluster_name": cluster.get("name", "homelab"),
+                "homelab_domain": cluster.get("domain", "homelab.internal"),
+                "homelab_tailnet": cluster.get("tailnet", ""),
+                "homelab_openbao_endpoint": cluster.get("secrets_manager", {}).get("endpoint", ""),
+            },
+        },
         "nodes": {"hosts": []},
-        "workloads": {"hosts": []}
+        "workloads": {"hosts": []},
     }
 
     # Proxmox Physical Nodes
@@ -56,7 +71,7 @@ def build_inventory():
     for node_name, node_info in nodes.items():
         inventory["nodes"]["hosts"].append(node_name)
         inventory["_meta"]["hostvars"][node_name] = {
-            "ansible_host": node_info.get("ip"),
+            "ansible_host": node_info.get("ssh_address") or node_info.get("ip"),
             "ansible_user": "root",
             "node_roles": node_info.get("roles", []),
             "management_interface": node_info.get("management_interface", "vmbr0")
@@ -72,10 +87,13 @@ def build_inventory():
     for name, item in workloads.items():
         inventory["workloads"]["hosts"].append(name)
         ip = item.get("ip")
-        # Tailscale MagicDNS host name or static IP fallback
-        ansible_host = name if ip == "dhcp" else ip
+        # Tailscale MagicDNS host name or static IP (strip CIDR prefix if present)
+        if not ip or ip == "dhcp":
+            ansible_host = name
+        else:
+            ansible_host = str(ipaddress.ip_interface(ip).ip)
 
-        inventory["_meta"]["hostvars"][name] = {
+        hostvars = {
             "ansible_host": ansible_host,
             "ansible_user": "ansible",
             "proxmox_node": item.get("node"),
@@ -86,6 +104,14 @@ def build_inventory():
             "workload_tags": item.get("tags", []),
             "tailscale": item.get("tailscale", {})
         }
+        if item.get("data_disk"):
+            hostvars["data_disk"] = item["data_disk"]
+        extra_vars = item.get("vars")
+        if isinstance(extra_vars, dict):
+            for k, v in extra_vars.items():
+                if k not in ("ansible_host", "vmid", "proxmox_node"):
+                    hostvars[k] = v
+        inventory["_meta"]["hostvars"][name] = hostvars
 
         # Group by role
         roles = item.get("roles", [])
@@ -95,10 +121,12 @@ def build_inventory():
                 inventory[role]["hosts"].append(name)
 
         # Group by node placement
-        node_group = f"placed_on_{item.get('node')}"
-        inventory.setdefault(node_group, {"hosts": []})
-        if name not in inventory[node_group]["hosts"]:
-            inventory[node_group]["hosts"].append(name)
+        node = item.get("node")
+        if node:
+            node_group = f"placed_on_{node.replace('-', '_')}"
+            inventory.setdefault(node_group, {"hosts": []})
+            if name not in inventory[node_group]["hosts"]:
+                inventory[node_group]["hosts"].append(name)
 
     return inventory
 

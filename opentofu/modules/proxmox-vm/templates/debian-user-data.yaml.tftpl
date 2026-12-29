@@ -51,7 +51,7 @@ runcmd:
 
     echo "==> [Cloud-Init] Authenticating Tailscale node..."
     tailscale up \
-      --auth-key="$(cat /root/tailscale-authkey)" \
+      --auth-key="$(tr -d '\r\n' < /root/tailscale-authkey)" \
       --hostname=${jsonencode(hostname)} \
       %{ if tailscale_ssh }--ssh %{ endif ~}
       %{ if tailscale_operator != "" }--operator=${jsonencode(tailscale_operator)} %{ endif ~}

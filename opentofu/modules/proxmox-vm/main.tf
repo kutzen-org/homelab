@@ -28,19 +28,31 @@ resource "proxmox_virtual_environment_file" "user_data" {
       }
     )
   }
+
+  lifecycle {
+    ignore_changes = [source_raw]
+
+    precondition {
+      condition     = trimspace(var.ssh_public_key) != ""
+      error_message = "ssh_public_key must not be empty; set var.ssh_public_key or ensure var.ssh_public_key_path exists."
+    }
+  }
 }
 
 resource "proxmox_virtual_environment_vm" "vm" {
-  name        = var.vm_name
-  description = var.description
-  node_name   = var.node_name
-  vm_id       = var.vm_id
-  started     = var.started
-  tags        = var.tags
+  name            = var.vm_name
+  description     = var.description
+  node_name       = var.node_name
+  vm_id           = var.vm_id
+  started         = var.started
+  on_boot         = var.on_boot
+  stop_on_destroy = true
+  tags            = var.tags
 
   clone {
-    vm_id = var.template_vm_id
-    full  = true
+    vm_id        = var.template_vm_id
+    full         = true
+    datastore_id = var.datastore_id
   }
 
   cpu {
@@ -52,13 +64,37 @@ resource "proxmox_virtual_environment_vm" "vm" {
     dedicated = var.memory_mb
   }
 
+  dynamic "disk" {
+    for_each = var.disk_size_gb != null ? [1] : []
+    content {
+      datastore_id = var.datastore_id
+      interface    = var.disk_interface
+      size         = var.disk_size_gb
+      discard      = "on"
+      iothread     = false
+    }
+  }
+
+  dynamic "disk" {
+    for_each = var.data_disk != null ? [var.data_disk] : []
+    content {
+      datastore_id = disk.value.datastore_id
+      interface    = coalesce(disk.value.interface, "scsi1")
+      size         = disk.value.size_gb
+      file_format  = coalesce(disk.value.file_format, "qcow2")
+      discard      = "on"
+      iothread     = false
+    }
+  }
+
   agent {
     enabled = true
   }
 
   network_device {
-    bridge  = var.bridge
-    vlan_id = var.vlan_id
+    bridge   = var.bridge
+    vlan_id  = var.vlan_id
+    firewall = var.nic_firewall
   }
 
   initialization {
@@ -72,5 +108,17 @@ resource "proxmox_virtual_environment_vm" "vm" {
     }
 
     user_data_file_id = proxmox_virtual_environment_file.user_data.id
+  }
+
+  lifecycle {
+    ignore_changes = [
+      clone,
+      operating_system,
+      serial_device,
+      vga,
+      disk[0].iothread,
+      initialization[0].interface,
+      initialization[0].upgrade,
+    ]
   }
 }

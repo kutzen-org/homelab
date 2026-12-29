@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Keeps qbittorrent attached to gluetun's live network namespace when Podman restarts gluetun.
+COMPOSE_DIR="{{ arr_base_dir }}"
+
+gluetun_info="$(podman inspect gluetun --format {% raw %}'{{.State.Status}} {{.State.Pid}}'{% endraw %} 2>/dev/null || true)"
+read -r gluetun_status gluetun_pid <<< "${gluetun_info:-missing 0}"
+
+if [[ "${gluetun_status}" != "running" || -z "${gluetun_pid}" || "${gluetun_pid}" == "0" ]]; then
+  exit 0
+fi
+
+gluetun_netns="$(readlink "/proc/${gluetun_pid}/ns/net" 2>/dev/null || true)"
+if [[ -z "${gluetun_netns}" ]]; then
+  exit 0
+fi
+
+qbt_info="$(podman inspect qbittorrent --format {% raw %}'{{.State.Status}} {{.State.Pid}}'{% endraw %} 2>/dev/null || true)"
+read -r qbt_status qbt_pid <<< "${qbt_info:-missing 0}"
+
+qbt_netns=""
+if [[ "${qbt_status}" == "running" && -n "${qbt_pid}" && "${qbt_pid}" != "0" ]]; then
+  qbt_netns="$(readlink "/proc/${qbt_pid}/ns/net" 2>/dev/null || true)"
+fi
+
+if [[ "${qbt_status}" != "running" || "${qbt_netns}" != "${gluetun_netns}" ]]; then
+  echo "arr-qbt-netns-sync: qbittorrent status=${qbt_status} netns=${qbt_netns:-none} != gluetun netns=${gluetun_netns}; recreating qbittorrent"
+  cd "${COMPOSE_DIR}"
+  podman-compose -f docker-compose.yml up -d --force-recreate qbittorrent
+fi

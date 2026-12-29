@@ -1,7 +1,7 @@
 services:
   # 1. Media Server Core
   jellyfin:
-    image: jellyfin/jellyfin:latest
+    image: docker.io/jellyfin/jellyfin:latest
     container_name: jellyfin
     environment:
       - PUID={{ arr_puid }}
@@ -27,8 +27,7 @@ services:
       - TZ={{ arr_tz }}
     volumes:
       - {{ arr_config_dir }}/radarr:/config
-      - {{ arr_media_dir }}/movies:/movies
-      - {{ arr_downloads_dir }}:/downloads
+      - {{ arr_data_dir }}:/data
     ports:
       - "{{ radarr_port }}:7878"
     restart: unless-stopped
@@ -45,8 +44,7 @@ services:
       - TZ={{ arr_tz }}
     volumes:
       - {{ arr_config_dir }}/sonarr:/config
-      - {{ arr_media_dir }}/tv:/tv
-      - {{ arr_downloads_dir }}:/downloads
+      - {{ arr_data_dir }}:/data
     ports:
       - "{{ sonarr_port }}:8989"
     restart: unless-stopped
@@ -69,13 +67,15 @@ services:
     networks:
       - media-network
 
-  # 5. Media Requests & Discovery (Jellyseerr)
+  # 5. Media Requests & Discovery (Seerr)
   seerr:
-    image: fallenbagel/jellyseerr:latest
-    container_name: jellyseerr
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    init: true
     environment:
-      - LOG_LEVEL=debug
+      - LOG_LEVEL=info
       - TZ={{ arr_tz }}
+      - PORT=5055
     volumes:
       - {{ arr_config_dir }}/seerr:/app/config
     ports:
@@ -84,23 +84,7 @@ services:
     networks:
       - media-network
 
-  # 6. Moonfin Web Client & Sync Gateway
-  moonfin:
-    image: ghcr.io/moonfin-client/web:latest
-    container_name: moonfin
-    environment:
-      - TZ={{ arr_tz }}
-      - JELLYFIN_URL=http://jellyfin:8096
-    volumes:
-      - {{ arr_config_dir }}/moonfin:/config
-      - {{ arr_media_dir }}/games:/games
-    ports:
-      - "{{ moonfin_port }}:5005"
-    restart: unless-stopped
-    networks:
-      - media-network
-
-  # 7. IPTV / EPG Stream Dispatcher
+  # 6. IPTV / EPG Stream Dispatcher
   dispatcharr:
     image: ghcr.io/dispatcharr/dispatcharr:latest
     container_name: dispatcharr
@@ -118,31 +102,62 @@ services:
     networks:
       - media-network
 
-  # 8. Live Sports Tuner & M3U Provider for Jellyfin
+  # 7. Live Sports Tuner & M3U Provider for Jellyfin
   jellyball:
-    image: darthbitbeard/jellyball:latest
+    image: {{ jellyball_image }}
     container_name: jellyball
     environment:
       - TZ={{ arr_tz }}
       - PORT=8000
+      - DB_FILE=/app/data/sports_proxy.db
+      - JELLYBALL_DATA_DIR=/app/data
+      - JELLYBALL_HEADLESS=1
+      - JELLYBALL_HOST=0.0.0.0
+      - JELLYFIN_URL=http://jellyfin:8096
     volumes:
-      - {{ arr_config_dir }}/jellyball:/config
+      - {{ arr_config_dir }}/jellyball:/app/data
     ports:
       - "{{ jellyball_port }}:8000"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     restart: unless-stopped
     networks:
       - media-network
 
-  # 9. TRaSH Guides Sync Daemon (Sonarr/Radarr quality sync)
+  # 8. TRaSH Guides Sync Server & Web UI (Recyclarr v9)
   recyclarr:
-    image: ghcr.io/recyclarr/recyclarr:latest
+    image: {{ recyclarr_image }}
     container_name: recyclarr
     user: "{{ arr_puid }}:{{ arr_pgid }}"
     environment:
       - TZ={{ arr_tz }}
-      - CRON_SCHEDULE={{ recyclarr_cron }}
+      - RECYCLARR_API_KEY_FILE=/run/secrets/recyclarr_api_key
+{% if recyclarr_auth_oidc_issuer | length > 0 %}
+      - RECYCLARR_AUTH_OIDC_ISSUER={{ recyclarr_auth_oidc_issuer }}
+      - {{ ('RECYCLARR_AUTH_OIDC_CLIENT_ID=' ~ recyclarr_auth_oidc_client_id) | to_json }}
+      - {{ ('RECYCLARR_AUTH_OIDC_CLIENT_SECRET=' ~ recyclarr_auth_oidc_client_secret) | to_json }}
+      - RECYCLARR_AUTH_OIDC_REDIRECT_URL={{ recyclarr_auth_oidc_redirect_url }}
+{% if recyclarr_auth_oidc_allowed_email | length > 0 %}
+      - RECYCLARR_AUTH_OIDC_ALLOWED_EMAIL={{ recyclarr_auth_oidc_allowed_email }}
+{% endif %}
+{% else %}
+      - RECYCLARR_AUTH_USERNAME={{ recyclarr_auth_username }}
+      - RECYCLARR_AUTH_PASSWORD_FILE=/run/secrets/recyclarr_password
+{% endif %}
     volumes:
       - {{ arr_config_dir }}/recyclarr:/config
+      - {{ arr_config_dir }}/recyclarr/.api_key:/run/secrets/recyclarr_api_key:ro
+{% if recyclarr_auth_oidc_issuer | length == 0 %}
+      - {{ arr_config_dir }}/recyclarr/.auth_password:/run/secrets/recyclarr_password:ro
+{% endif %}
+    ports:
+      - "{{ recyclarr_port }}:7982"
     restart: unless-stopped
     networks:
       - media-network
@@ -158,8 +173,29 @@ services:
     volumes:
       - {{ arr_config_dir }}/tracearr:/data/tracearr
       - {{ arr_config_dir }}/tracearr/backup:/data/backup
+      - {{ arr_config_dir }}/tracearr-postgres:/data/postgres
+      - {{ arr_config_dir }}/tracearr-redis:/data/redis
     ports:
       - "{{ tracearr_port }}:3000"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 10. BookOrbit Vector Database (pgvector Postgres)
+  bookorbit-db:
+    image: {{ bookorbit_postgres_image }}
+    container_name: bookorbit-db
+    environment:
+      - POSTGRES_USER={{ bookorbit_db_user }}
+      - {{ ('POSTGRES_PASSWORD=' ~ arr_bookorbit_db_password) | to_json }}
+      - POSTGRES_DB={{ bookorbit_db_name }}
+    volumes:
+      - {{ arr_config_dir }}/bookorbit-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ bookorbit_db_user }} -d {{ bookorbit_db_name }}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks:
       - media-network
@@ -168,13 +204,29 @@ services:
   bookorbit:
     image: ghcr.io/bookorbit/bookorbit:latest
     container_name: bookorbit
+    depends_on:
+      - bookorbit-db
     environment:
       - NODE_ENV=production
       - PORT=3000
       - TZ={{ arr_tz }}
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - POSTGRES_HOST=bookorbit-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER={{ bookorbit_db_user }}
+      - {{ ('POSTGRES_PASSWORD=' ~ arr_bookorbit_db_password) | to_json }}
+      - POSTGRES_DB={{ bookorbit_db_name }}
+      - {{ ('JWT_SECRET=' ~ arr_bookorbit_jwt_secret) | to_json }}
+      - {{ ('SETUP_BOOTSTRAP_TOKEN=' ~ arr_bookorbit_bootstrap_token) | to_json }}
+      - {{ ('BOOK_REQUEST_ENCRYPTION_KEY=' ~ arr_bookorbit_request_encryption_key) | to_json }}
+      - {{ ('EMAIL_ENCRYPTION_KEY=' ~ arr_bookorbit_email_encryption_key) | to_json }}
+      - {{ ('AI_ENCRYPTION_KEY=' ~ arr_bookorbit_ai_encryption_key) | to_json }}
+      - APP_URL={{ bookorbit_app_url }}
     volumes:
-      - {{ arr_config_dir }}/bookorbit:/data/app
+      - {{ arr_config_dir }}/bookorbit:/data
       - {{ arr_media_dir }}/books:/books
+      - {{ arr_downloads_dir }}:/downloads
     ports:
       - "{{ bookorbit_port }}:3000"
     restart: unless-stopped
@@ -198,7 +250,7 @@ services:
 
   # 13. Unified Media Notifications & Health (Notifiarr)
   notifiarr:
-    image: golift/notifiarr:latest
+    image: docker.io/golift/notifiarr:latest
     container_name: notifiarr
     environment:
       - TZ={{ arr_tz }}
@@ -221,8 +273,7 @@ services:
       - TZ={{ arr_tz }}
     volumes:
       - {{ arr_config_dir }}/lidarr:/config
-      - {{ arr_media_dir }}/music:/music
-      - {{ arr_downloads_dir }}:/downloads
+      - {{ arr_data_dir }}:/data
     ports:
       - "{{ lidarr_port }}:8686"
     restart: unless-stopped
@@ -231,7 +282,7 @@ services:
 
   # 15. Personal Audio Streaming & Discovery (Kima Hub)
   kima:
-    image: chevron7locked/kima:latest
+    image: docker.io/chevron7locked/kima:latest
     container_name: kima
     environment:
       - TZ={{ arr_tz }}
@@ -245,10 +296,52 @@ services:
     networks:
       - media-network
 
+  # 16. Subtitle Downloads & Audio Sync (Bazarr)
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    environment:
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/bazarr:/config
+      - {{ arr_data_dir }}:/data
+    ports:
+      - "{{ bazarr_port }}:6767"
+    restart: unless-stopped
+    networks:
+      - media-network
+
+  # 17. Stalled / Failed Download Cleanup (Cleanuparr)
+  cleanuparr:
+    image: ghcr.io/cleanuparr/cleanuparr:latest
+    container_name: cleanuparr
+    environment:
+      - PORT=11011
+      - PUID={{ arr_puid }}
+      - PGID={{ arr_pgid }}
+      - UMASK=022
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/cleanuparr:/config
+      - {{ arr_downloads_dir }}:/downloads
+    ports:
+      - "{{ cleanuparr_port }}:11011"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11011/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - media-network
+
 {% if gluetun_enabled %}
-  # 11. ProtonVPN Kill-Switch Gateway (Gluetun)
+  # 16. ProtonVPN Kill-Switch Gateway (Gluetun)
   gluetun:
-    image: qmcgaw/gluetun:latest
+    image: docker.io/qmcgaw/gluetun:latest
     container_name: gluetun
     cap_add:
       - NET_ADMIN
@@ -259,11 +352,11 @@ services:
       - VPN_TYPE={{ gluetun_vpn_type }}
       - TZ={{ arr_tz }}
 {% if gluetun_vpn_type == 'wireguard' %}
-      - WIREGUARD_PRIVATE_KEY={{ gluetun_wireguard_private_key }}
-      - WIREGUARD_ADDRESSES={{ gluetun_wireguard_addresses }}
+      - {{ ('WIREGUARD_PRIVATE_KEY=' ~ gluetun_wireguard_private_key) | to_json }}
+      - {{ ('WIREGUARD_ADDRESSES=' ~ gluetun_wireguard_addresses) | to_json }}
 {% else %}
-      - OPENVPN_USER={{ gluetun_openvpn_user }}
-      - OPENVPN_PASSWORD={{ gluetun_openvpn_password }}
+      - {{ ('OPENVPN_USER=' ~ gluetun_openvpn_user) | to_json }}
+      - {{ ('OPENVPN_PASSWORD=' ~ gluetun_openvpn_password) | to_json }}
 {% endif %}
       - SERVER_COUNTRIES={{ gluetun_server_countries }}
 {% if gluetun_server_cities != '' %}
@@ -272,18 +365,30 @@ services:
       - VPN_PORT_FORWARDING={{ gluetun_port_forwarding }}
       - VPN_PORT_FORWARDING_PROVIDER=protonvpn
       - FIREWALL=on
+      - FIREWALL_INPUT_PORTS={{ gluetun_firewall_input_ports }}
+{% if gluetun_firewall_outbound_subnets | length > 0 %}
+      - FIREWALL_OUTBOUND_SUBNETS={{ gluetun_firewall_outbound_subnets }}
+{% endif %}
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
     volumes:
       - {{ arr_config_dir }}/gluetun:/gluetun
     ports:
-      # Expose qBittorrent ports through Gluetun's network stack
+      # Expose qBittorrent WebUI port through Gluetun's network stack
       - "{{ qbittorrent_port }}:{{ qbittorrent_port }}"
+{% if gluetun_port_forwarding != 'on' %}
       - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}"
       - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}/udp"
+{% endif %}
     restart: unless-stopped
     networks:
       - media-network
 
-  # 12. Download Client — 100% Routed through Gluetun VPN Kill-Switch
+  # 17. Download Client — 100% Routed through Gluetun VPN Kill-Switch
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
@@ -297,10 +402,10 @@ services:
       - WEBUI_PORT={{ qbittorrent_port }}
     volumes:
       - {{ arr_config_dir }}/qbittorrent:/config
-      - {{ arr_downloads_dir }}:/downloads
+      - {{ arr_data_dir }}:/data
     restart: unless-stopped
 {% else %}
-  # Standalone qBittorrent (unprotected fallback)
+  # 16. Standalone qBittorrent (unprotected fallback)
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
@@ -311,7 +416,7 @@ services:
       - WEBUI_PORT={{ qbittorrent_port }}
     volumes:
       - {{ arr_config_dir }}/qbittorrent:/config
-      - {{ arr_downloads_dir }}:/downloads
+      - {{ arr_data_dir }}:/data
     ports:
       - "{{ qbittorrent_port }}:{{ qbittorrent_port }}"
       - "{{ qbittorrent_peer_port }}:{{ qbittorrent_peer_port }}"
@@ -320,6 +425,21 @@ services:
     networks:
       - media-network
 {% endif %}
+
+  # 18. Automated Media Cleanup & Leaving Soon Collections (Maintainerr)
+  maintainerr:
+    image: {{ maintainerr_image }}
+    container_name: maintainerr
+    user: "{{ arr_puid }}:{{ arr_pgid }}"
+    environment:
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/maintainerr:/opt/data
+    ports:
+      - "{{ maintainerr_port }}:6246"
+    restart: unless-stopped
+    networks:
+      - media-network
 
 networks:
   media-network:

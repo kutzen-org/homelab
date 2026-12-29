@@ -1,0 +1,197 @@
+---
+- name: Configure Debian deb822 APT sources over HTTPS
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/debian.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: https://deb.debian.org/debian
+      Suites: {{ ansible_facts['distribution_release'] | default('trixie') }} {{ ansible_facts['distribution_release'] | default('trixie') }}-updates
+      Components: main
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+      Types: deb
+      URIs: https://deb.debian.org/debian-security
+      Suites: {{ ansible_facts['distribution_release'] | default('trixie') }}-security
+      Components: main
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+  register: moonfin_proxy_debian_sources
+
+- name: Remove legacy HTTP /etc/apt/sources.list if present
+  ansible.builtin.file:
+    path: /etc/apt/sources.list
+    state: absent
+  register: moonfin_proxy_legacy_sources
+
+- name: Update APT cache and apply safe package upgrades
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: "{{ 0 if (moonfin_proxy_debian_sources.changed or moonfin_proxy_legacy_sources.changed) else 3600 }}"
+    upgrade: safe
+
+- name: Install minimal required OS packages
+  ansible.builtin.apt:
+    name: "{{ moonfin_proxy_packages }}"
+    state: present
+
+- name: Configure automatic security updates (20auto-upgrades)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: Configure unattended-upgrades for Debian security patches
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/50unattended-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename},label=Debian";
+        "origin=Debian,codename=${distro_codename},label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+      };
+      Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+      Unattended-Upgrade::Automatic-Reboot "false";
+
+- name: Set system timezone
+  community.general.timezone:
+    name: "{{ moonfin_proxy_timezone }}"
+
+- name: Set system default locale to C.UTF-8
+  ansible.builtin.copy:
+    dest: /etc/default/locale
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      LANG=C.UTF-8
+      LC_ALL=C.UTF-8
+
+- name: Ensure systemd-journald drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Cap systemd-journald disk usage
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/10-size-limit.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse={{ moonfin_proxy_journald_max_use }}
+      MaxRetentionSec={{ moonfin_proxy_journald_max_retention }}
+  notify: Restart systemd-journald
+
+- name: Ensure admin user exists with locked password
+  ansible.builtin.user:
+    name: "{{ moonfin_proxy_admin_user }}"
+    groups:
+      - sudo
+    append: true
+    shell: /bin/bash
+    password_lock: true
+    create_home: true
+    state: present
+
+- name: Grant passwordless sudo to admin user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ moonfin_proxy_admin_user }}"
+    owner: root
+    group: root
+    mode: "0440"
+    content: "{{ moonfin_proxy_admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    validate: "/usr/sbin/visudo -cf %s"
+
+- name: Read local SSH public key file if explicit var not provided
+  ansible.builtin.set_fact:
+    moonfin_proxy_effective_ssh_key: >-
+      {{ moonfin_proxy_ssh_public_key
+      if (moonfin_proxy_ssh_public_key | length > 0)
+      else (lookup('file', moonfin_proxy_ssh_public_key_file, errors='ignore') | default('', true) | trim) }}
+
+- name: Check for existing /root/.ssh/authorized_keys fallback
+  ansible.builtin.slurp:
+    src: /root/.ssh/authorized_keys
+  register: moonfin_proxy_root_authorized_keys
+  failed_when: false
+  when: moonfin_proxy_effective_ssh_key | length == 0
+
+- name: Resolve effective SSH authorized key content
+  ansible.builtin.set_fact:
+    moonfin_proxy_effective_ssh_key: >-
+      {{ (moonfin_proxy_root_authorized_keys.content | b64decode | trim)
+      if (moonfin_proxy_root_authorized_keys is defined
+          and moonfin_proxy_root_authorized_keys.content is defined)
+      else '' }}
+  when: moonfin_proxy_effective_ssh_key | length == 0
+
+- name: Ensure admin user has at least one SSH public key before locking sshd
+  ansible.builtin.assert:
+    that:
+      - moonfin_proxy_effective_ssh_key | length > 0
+    fail_msg: >-
+      No SSH public key found for {{ moonfin_proxy_admin_user }}.
+      Set MOONFIN_PROXY_SSH_PUBLIC_KEY or ensure {{ moonfin_proxy_ssh_public_key_file }} exists.
+    quiet: true
+
+- name: Configure SSH authorized_keys for admin user
+  ansible.posix.authorized_key:
+    user: "{{ moonfin_proxy_admin_user }}"
+    path: "/home/{{ moonfin_proxy_admin_user }}/.ssh/authorized_keys"
+    key: "{{ moonfin_proxy_effective_ssh_key }}"
+    exclusive: true
+    state: present
+
+- name: Ensure sshd_config.d directory exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy hardened sshd configuration drop-in
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-moonfin-proxy-hardening.conf
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      PermitEmptyPasswords no
+      X11Forwarding no
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      MaxAuthTries 3
+      LoginGraceTime 30
+      AllowUsers {{ moonfin_proxy_admin_user }}
+    validate: "/usr/sbin/sshd -t -f %s"
+  notify: Reload sshd
+
+- name: Gather service facts to disable unnecessary daemons idempotently
+  ansible.builtin.service_facts:
+
+- name: Disable unnecessary services when installed
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ moonfin_proxy_disable_services }}"
+  when: item in ansible_facts.services

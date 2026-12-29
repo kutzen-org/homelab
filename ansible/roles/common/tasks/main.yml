@@ -1,14 +1,51 @@
 ---
+- name: Check for Debian deb822 sources file
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/debian.sources
+  register: common_debian_sources
+
+- name: Replace mirror+file Debian archive URI with direct HTTPS mirror
+  ansible.builtin.replace:
+    path: /etc/apt/sources.list.d/debian.sources
+    regexp: 'mirror\+file:///etc/apt/mirrors/debian\.list'
+    replace: 'https://deb.debian.org/debian'
+  register: common_debian_mirror_fix
+  when: common_debian_sources.stat.exists
+
+- name: Replace mirror+file Debian security URI with direct HTTPS mirror
+  ansible.builtin.replace:
+    path: /etc/apt/sources.list.d/debian.sources
+    regexp: 'mirror\+file:///etc/apt/mirrors/debian-security\.list'
+    replace: 'https://deb.debian.org/debian-security'
+  register: common_debian_sec_mirror_fix
+  when: common_debian_sources.stat.exists
+
 - name: Update apt cache and install base packages
   ansible.builtin.apt:
     name: "{{ common_packages }}"
     state: present
     update_cache: true
-    cache_valid_time: 3600
+    cache_valid_time: >-
+      {{ 0 if ((common_debian_mirror_fix.changed | default(false))
+      or (common_debian_sec_mirror_fix.changed | default(false))) else 3600 }}
 
 - name: Set system timezone
   community.general.timezone:
     name: "{{ timezone }}"
+
+- name: Configure fail2ban systemd backend for Debian 12
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/defaults-debian.local
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [DEFAULT]
+      backend = systemd
+
+      [sshd]
+      enabled = true
+  notify: Restart fail2ban
 
 - name: Ensure fail2ban is running and enabled
   ansible.builtin.service:
@@ -23,45 +60,3 @@
     content: |
       APT::Periodic::Update-Package-Lists "1";
       APT::Periodic::Unattended-Upgrade "1";
-
-- name: Install and configure node_exporter
-  when: node_exporter_enabled
-  block:
-    - name: Download node_exporter
-      ansible.builtin.get_url:
-        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-arm64.tar.gz"
-        dest: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
-        mode: "0644"
-
-    - name: Extract node_exporter binary
-      ansible.builtin.unarchive:
-        src: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
-        dest: /usr/local/bin
-        remote_src: true
-        extra_opts:
-          - "--strip-components=1"
-          - "node_exporter-{{ node_exporter_version }}.linux-arm64/node_exporter"
-
-    - name: Create node_exporter systemd unit
-      ansible.builtin.copy:
-        dest: /etc/systemd/system/node_exporter.service
-        mode: "0644"
-        content: |
-          [Unit]
-          Description=Prometheus Node Exporter
-          After=network.target
-
-          [Service]
-          User=nobody
-          ExecStart=/usr/local/bin/node_exporter --web.listen-address=:{{ node_exporter_port }}
-          Restart=always
-
-          [Install]
-          WantedBy=multi-user.target
-
-    - name: Start and enable node_exporter service
-      ansible.builtin.systemd:
-        name: node_exporter
-        state: started
-        enabled: true
-        daemon_reload: true

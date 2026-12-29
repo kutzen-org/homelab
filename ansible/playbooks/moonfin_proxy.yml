@@ -1,0 +1,6 @@
+---
+- name: Deploy isolated moonfin-proxy LXC hardening and Caddy reverse proxy
+  hosts: moonfin_proxy
+  become: true
+  roles:
+    - moonfin_proxy

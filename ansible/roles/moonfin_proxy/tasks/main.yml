@@ -1,0 +1,54 @@
+---
+- name: Validate required moonfin_proxy variables
+  ansible.builtin.assert:
+    that:
+      - moonfin_proxy_domain | length > 0
+      - moonfin_proxy_upstream_ip | length > 0
+      - moonfin_proxy_dns_servers | length > 0
+      - moonfin_proxy_admin_cidrs | length > 0
+    fail_msg: >-
+      moonfin_proxy requires moonfin_proxy_domain, moonfin_proxy_upstream_ip,
+      moonfin_proxy_dns_servers, and moonfin_proxy_admin_cidrs to be set.
+    quiet: true
+
+- name: Validate moonfin_proxy_extra_sites entries
+  ansible.builtin.assert:
+    that:
+      - item.name | default('') | length > 0
+      - item.domain | default('') | length > 0
+      - item.upstream_ip | default('') | length > 0
+      - (item.upstream_port | default(0) | int) > 0
+    fail_msg: >-
+      Each entry in moonfin_proxy_extra_sites requires non-empty name, domain,
+      upstream_ip, and a positive integer upstream_port.
+    quiet: true
+  loop: "{{ moonfin_proxy_extra_sites }}"
+  when: moonfin_proxy_extra_sites | length > 0
+
+- name: Validate WireGuard settings when enabled
+  ansible.builtin.assert:
+    that:
+      - moonfin_proxy_wg_endpoint_host | length > 0
+      - (moonfin_proxy_wg_endpoint_port | int) > 0
+      - moonfin_proxy_wg_address | length > 0
+      - moonfin_proxy_wg_peer_ip | length > 0
+      - moonfin_proxy_wg_peer_cidr | length > 0
+    fail_msg: >-
+      When moonfin_proxy_wg_enabled is true, moonfin_proxy_wg_endpoint_host,
+      moonfin_proxy_wg_endpoint_port, moonfin_proxy_wg_address,
+      moonfin_proxy_wg_peer_ip, and moonfin_proxy_wg_peer_cidr must be set.
+    quiet: true
+  when: moonfin_proxy_wg_enabled | bool
+
+- name: Apply OS and SSH hardening
+  ansible.builtin.import_tasks: os_hardening.yml
+
+- name: Configure WireGuard tunnel
+  ansible.builtin.import_tasks: wireguard.yml
+  when: moonfin_proxy_wg_enabled | bool
+
+- name: Configure host-level nftables firewall
+  ansible.builtin.import_tasks: nftables.yml
+
+- name: Install and configure hardened Caddy reverse proxy
+  ansible.builtin.import_tasks: caddy.yml

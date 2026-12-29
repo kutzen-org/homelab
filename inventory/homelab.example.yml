@@ -9,6 +9,15 @@ cluster:
     type: "openbao"
     endpoint: "https://vault.example.internal"
     tailscale_secret_path: "kv/data/homelab/tailscale"
+  firewall:
+    enabled: false
+    input_policy: "DROP"
+    output_policy: "ACCEPT"
+    forward_policy: "ACCEPT"
+    admin_cidrs:
+      - "10.0.10.50/32"
+      - "100.64.0.0/10"
+    tailscale_udp_port: 41641
 
 # Example 3-Node Proxmox Cluster Topology (placeholder RFC 1918 / 10.0.x.x IPs)
 nodes:
@@ -52,7 +61,7 @@ nodes:
       shared: "nfs-shared"
     roles:
       - "compute"
-      - "monitoring"
+      - "storage"
 
 # Network & VLAN Segmentation
 networks:
@@ -110,7 +119,6 @@ workloads:
         - "tag:homelab"
     roles:
       - "common"
-      - "development"
     tags:
       - "dev"
       - "debian"
@@ -122,6 +130,7 @@ workloads:
     ip: "dhcp"
     cores: 4
     memory_mb: 8192
+    disk_size_gb: 64
     template_vmid: 9001
     tailscale:
       enabled: true
@@ -133,6 +142,31 @@ workloads:
       provider: "protonvpn"
       service: "gluetun"
       killswitch: true
+    firewall:
+      nic_firewall: true
+      enabled: true
+      input_policy: "DROP"
+      output_policy: "ACCEPT"
+      dhcp: true
+      rules:
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "10.0.20.151/32"
+          dport: 8096
+          comment: "Jellyfin from isolated moonfin-proxy"
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "10.0.20.150/32"
+          dport: 8096
+          comment: "Jellyfin from internal ingress proxy"
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "100.64.0.0/10"
+          dport: 8096
+          comment: "Jellyfin from Tailscale overlay"
     roles:
       - "common"
       - "podman"
@@ -140,28 +174,6 @@ workloads:
     tags:
       - "arr"
       - "media"
-
-  mon-01:
-    node: "node-03"
-    vmid: 130
-    type: "vm"
-    ip: "dhcp"
-    cores: 2
-    memory_mb: 4096
-    template_vmid: 9002
-    tailscale:
-      enabled: true
-      ssh: true
-      tags:
-        - "tag:monitoring"
-        - "tag:homelab"
-    roles:
-      - "common"
-      - "podman"
-      - "observability"
-    tags:
-      - "monitoring"
-      - "grafana"
 
   agent-01:
     node: "node-01"
@@ -192,6 +204,7 @@ workloads:
     ip: "dhcp"
     cores: 2
     memory_mb: 2048
+    disk_size_gb: 20
     template_vmid: 9000
     tailscale:
       enabled: true
@@ -228,6 +241,117 @@ workloads:
     tags:
       - "photos"
       - "immich"
+
+  moonfin-proxy:
+    node: "node-01"
+    vmid: 151
+    type: "lxc"
+    unprivileged: true
+    on_boot: true
+    cores: 2
+    memory_mb: 1024
+    swap_mb: 512
+    disk_size_gb: 10
+    nesting: true
+    keyctl: false
+    bridge: "vmbr0"
+    vlan_id: 20
+    ip: "10.0.20.151/24"
+    gateway: "10.0.20.1"
+    dns_servers:
+      - "10.0.20.1"
+    template_file_id: "local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst"
+    os_type: "debian"
+    description: "Isolated public reverse proxy for Moonfin"
+    tailscale:
+      enabled: false
+      ssh: false
+    firewall:
+      nic_firewall: true
+      enabled: true
+      input_policy: "DROP"
+      output_policy: "DROP"
+      dhcp: false
+      ipfilter: true
+      macfilter: true
+      rules:
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "0.0.0.0/0"
+          dport: 443
+          comment: "Public HTTPS ingress"
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "10.0.10.50/32"
+          dport: 22
+          comment: "SSH from admin runner"
+        - type: "in"
+          action: "ACCEPT"
+          proto: "tcp"
+          source: "100.64.0.0/10"
+          dport: 22
+          comment: "SSH from Tailscale admin CIDR"
+        - type: "out"
+          action: "ACCEPT"
+          proto: "tcp"
+          dest: "10.0.20.120/32"
+          dport: 8096
+          comment: "Allow Jellyfin upstream only"
+        - type: "out"
+          action: "ACCEPT"
+          proto: "udp"
+          dest: "10.0.20.1/32"
+          dport: 53
+          comment: "Allow DNS UDP above RFC1918 drop"
+        - type: "out"
+          action: "ACCEPT"
+          proto: "tcp"
+          dest: "10.0.20.1/32"
+          dport: 53
+          comment: "Allow DNS TCP above RFC1918 drop"
+        - type: "out"
+          action: "DROP"
+          dest: "10.0.0.0/8"
+          comment: "Block RFC1918 10/8"
+        - type: "out"
+          action: "DROP"
+          dest: "172.16.0.0/12"
+          comment: "Block RFC1918 172.16/12"
+        - type: "out"
+          action: "DROP"
+          dest: "192.168.0.0/16"
+          comment: "Block RFC1918 192.168/16"
+        - type: "out"
+          action: "DROP"
+          dest: "100.64.0.0/10"
+          comment: "Block Tailscale CGNAT"
+        - type: "out"
+          action: "ACCEPT"
+          proto: "tcp"
+          dest: "0.0.0.0/0"
+          dport: 443
+          comment: "Allow HTTPS for ACME DNS-01 and apt"
+    vars:
+      moonfin_proxy_domain: "media.example.org"
+      moonfin_proxy_upstream_ip: "10.0.20.120"
+      moonfin_proxy_upstream_port: 8096
+      moonfin_proxy_dns_servers:
+        - "10.0.20.1"
+      moonfin_proxy_admin_cidrs:
+        - "10.0.10.50/32"
+        - "100.64.0.0/10"
+      moonfin_proxy_openbao_mount: "kv"
+      moonfin_proxy_openbao_secret_path: "homelab/cloudflare"
+      moonfin_proxy_openbao_secret_key: "dns_api_token"
+      moonfin_proxy_openbao_email_key: "acme_email"
+    roles:
+      - "moonfin_proxy"
+    tags:
+      - "edge"
+      - "moonfin"
+      - "proxy"
 
   sync-01:
     node: "node-03"

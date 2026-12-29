@@ -1,10 +1,18 @@
 ---
 arr_base_dir: "/opt/arr-stack"
 arr_config_dir: "{{ arr_base_dir }}/config"
-arr_media_dir: "/data/media"
+arr_data_dir: "/data"
+arr_media_dir: "{{ arr_data_dir }}/media"
 arr_games_dir: "{{ arr_media_dir }}/games"
 arr_books_dir: "{{ arr_media_dir }}/books"
-arr_downloads_dir: "/data/downloads"
+arr_downloads_dir: "{{ arr_data_dir }}/downloads"
+
+# Optional dedicated data disk (auto-derived from inventory data_disk.interface when attached)
+arr_data_disk_device: >-
+  {{- '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-' ~ data_disk.interface
+  if (data_disk is defined and data_disk is mapping and (data_disk.interface | default('scsi1')) | length > 0)
+  else '' -}}
+arr_data_disk_fstype: "ext4"
 
 arr_puid: 1000
 arr_pgid: 1000
@@ -16,10 +24,11 @@ radarr_port: 7878
 sonarr_port: 8989
 prowlarr_port: 9696
 seerr_port: 5055
-moonfin_port: 5005
 dispatcharr_port: 9191
 jellyball_port: 8000
 tracearr_port: 3001
+recyclarr_port: 7982
+maintainerr_port: 6246
 bookorbit_port: 8787
 flaresolverr_port: 8191
 notifiarr_port: 5454
@@ -27,6 +36,8 @@ lidarr_port: 8686
 kima_port: 3030
 qbittorrent_port: 8080
 qbittorrent_peer_port: 6881
+bazarr_port: 6767
+cleanuparr_port: 11011
 
 # Gluetun / ProtonVPN Kill-Switch Settings
 gluetun_enabled: true
@@ -35,6 +46,8 @@ gluetun_vpn_type: "wireguard" # "wireguard" or "openvpn"
 gluetun_server_countries: "Netherlands"
 gluetun_server_cities: ""
 gluetun_port_forwarding: "on"
+gluetun_firewall_input_ports: "{{ qbittorrent_port }}"
+gluetun_firewall_outbound_subnets: ""
 
 # ProtonVPN Credentials (stored in OpenBao at kv/homelab/protonvpn)
 gluetun_wireguard_private_key: "{{ lookup('env', 'PROTONVPN_WIREGUARD_PRIVATE_KEY') | default('', true) }}"
@@ -42,5 +55,32 @@ gluetun_wireguard_addresses: "{{ lookup('env', 'PROTONVPN_WIREGUARD_ADDRESSES') 
 gluetun_openvpn_user: "{{ lookup('env', 'PROTONVPN_OPENVPN_USER') | default('', true) }}"
 gluetun_openvpn_password: "{{ lookup('env', 'PROTONVPN_OPENVPN_PASSWORD') | default('', true) }}"
 
-# Recyclarr Automation
-recyclarr_cron: "@daily"
+# Recyclarr Automation (v9 server mode)
+recyclarr_image: "ghcr.io/recyclarr/recyclarr:9"
+recyclarr_api_key: "{{ lookup('env', 'RECYCLARR_API_KEY') | default('', true) }}"
+recyclarr_auth_username: "{{ lookup('env', 'RECYCLARR_AUTH_USERNAME') | default('admin', true) }}"
+recyclarr_auth_password: "{{ lookup('env', 'RECYCLARR_AUTH_PASSWORD') | default('', true) }}"
+recyclarr_auth_oidc_issuer: "{{ lookup('env', 'RECYCLARR_AUTH_OIDC_ISSUER') | default('', true) }}"
+recyclarr_auth_oidc_client_id: "{{ lookup('env', 'RECYCLARR_AUTH_OIDC_CLIENT_ID') | default('', true) }}"
+recyclarr_auth_oidc_client_secret: "{{ lookup('env', 'RECYCLARR_AUTH_OIDC_CLIENT_SECRET') | default('', true) }}"
+recyclarr_auth_oidc_redirect_url: "{{ lookup('env', 'RECYCLARR_AUTH_OIDC_REDIRECT_URL') | default('', true) }}"
+recyclarr_auth_oidc_allowed_email: "{{ lookup('env', 'RECYCLARR_AUTH_OIDC_ALLOWED_EMAIL') | default('', true) }}"
+recyclarr_cron: "0 3 * * *"
+
+# Maintainerr (Automated Media Cleanup & Leaving Soon Collections)
+maintainerr_image: "ghcr.io/maintainerr/maintainerr:latest"
+
+# Jellyball (official linux/amd64 image on GHCR)
+jellyball_image: "ghcr.io/darthbitbeard/jellyball:latest"
+
+# BookOrbit + pgvector Postgres
+bookorbit_postgres_image: "docker.io/pgvector/pgvector:pg16"
+bookorbit_db_user: "bookorbit"
+bookorbit_db_name: "bookorbit"
+bookorbit_db_password: "{{ lookup('env', 'BOOKORBIT_DB_PASSWORD') | default('', true) }}"
+bookorbit_jwt_secret: "{{ lookup('env', 'BOOKORBIT_JWT_SECRET') | default('', true) }}"
+bookorbit_setup_bootstrap_token: "{{ lookup('env', 'BOOKORBIT_BOOTSTRAP_TOKEN') | default('', true) }}"
+bookorbit_request_encryption_key: "{{ lookup('env', 'BOOK_REQUEST_ENCRYPTION_KEY') | default('', true) }}"
+bookorbit_email_encryption_key: "{{ lookup('env', 'EMAIL_ENCRYPTION_KEY') | default('', true) }}"
+bookorbit_ai_encryption_key: "{{ lookup('env', 'AI_ENCRYPTION_KEY') | default('', true) }}"
+bookorbit_app_url: "https://books.{{ homelab_domain | default('homelab.internal', true) }}"

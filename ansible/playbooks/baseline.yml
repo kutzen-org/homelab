@@ -1,7 +1,12 @@
 ---
-- name: Apply baseline configuration and Podman runtime to all workloads
-  hosts: workloads
+- name: Apply common OS baseline to designated workloads
+  hosts: common
   become: true
   roles:
     - common
+
+- name: Install Podman container runtime on container hosts
+  hosts: podman
+  become: true
+  roles:
     - podman

@@ -4,6 +4,24 @@
     name: "{{ podman_packages }}"
     state: present
     update_cache: true
+    cache_valid_time: 3600
+
+- name: Ensure Podman registries drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/containers/registries.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure unqualified container search registries
+  ansible.builtin.copy:
+    dest: /etc/containers/registries.conf.d/10-homelab.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      unqualified-search-registries = {{ podman_registries | to_json }}
 
 - name: Enable and start system-wide Podman socket
   when: podman_enable_socket

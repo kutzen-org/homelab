@@ -1,0 +1,49 @@
+---
+- name: Reload sshd
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
+
+- name: Restart systemd-journald
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
+
+- name: Reload nftables
+  ansible.builtin.command:
+    cmd: /usr/sbin/nft -f /etc/nftables.conf
+  changed_when: true
+
+- name: Restart wireguard
+  ansible.builtin.systemd_service:
+    name: "wg-quick@{{ moonfin_proxy_wg_interface }}"
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Validate caddy config before reload
+  ansible.builtin.command:
+    cmd: "{{ moonfin_proxy_caddy_binary }} validate --config /etc/caddy/Caddyfile --envfile /etc/caddy/caddy.env"
+  changed_when: false
+  listen: Validate and reload caddy
+  when: not ansible_check_mode
+
+- name: Reload caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: reloaded
+  listen: Validate and reload caddy
+  when: not ansible_check_mode
+
+- name: Validate caddy config before restart
+  ansible.builtin.command:
+    cmd: "{{ moonfin_proxy_caddy_binary }} validate --config /etc/caddy/Caddyfile --envfile /etc/caddy/caddy.env"
+  changed_when: false
+  listen: Restart caddy
+  when: not ansible_check_mode
+
+- name: Restart caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: restarted
+  listen: Restart caddy
+  when: not ansible_check_mode

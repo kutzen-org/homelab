@@ -1,0 +1,80 @@
+---
+moonfin_proxy_admin_user: "ansible"
+moonfin_proxy_ssh_public_key: "{{ lookup('env', 'MOONFIN_PROXY_SSH_PUBLIC_KEY') | default('', true) }}"
+moonfin_proxy_ssh_public_key_file: "~/.ssh/id_ed25519.pub"
+
+moonfin_proxy_timezone: "UTC"
+moonfin_proxy_journald_max_use: "100M"
+moonfin_proxy_journald_max_retention: "14day"
+
+# Required per-host variables (supplied via private inventory hostvars)
+moonfin_proxy_domain: "media.example.org"
+moonfin_proxy_upstream_ip: ""
+moonfin_proxy_upstream_port: 8096
+# Optional additional HTTPS sites served by the same isolated edge proxy:
+#   - name: "app"
+#     domain: "app.example.org"
+#     upstream_ip: "192.0.2.10"
+#     upstream_port: 8080
+#     flush_interval: -1             # optional (default -1)
+#     blocked_path_regexp: ""        # optional regex for 403 blocking
+moonfin_proxy_extra_sites: []
+moonfin_proxy_dns_servers: []
+moonfin_proxy_admin_cidrs: []
+moonfin_proxy_acme_email: "{{ lookup('env', 'ACME_EMAIL') | default('', true) }}"
+moonfin_proxy_public_https_direct: true
+
+# Optional outbound WireGuard tunnel (e.g. VPS reverse proxy -> isolated edge LXC)
+moonfin_proxy_wg_enabled: false
+moonfin_proxy_wg_interface: "wg0"
+moonfin_proxy_wg_address: "10.200.0.2/24"
+moonfin_proxy_wg_peer_ip: "10.200.0.1"
+moonfin_proxy_wg_peer_cidr: "10.200.0.1/24"
+moonfin_proxy_wg_endpoint_host: ""
+moonfin_proxy_wg_endpoint_port: 51820
+moonfin_proxy_wg_persistent_keepalive: 25
+# Enable PROXY protocol v2 listener wrapper for WireGuard peer (e.g. HAProxy send-proxy-v2)
+moonfin_proxy_wg_proxy_protocol: false
+# Optional: provide existing peer public key (recommended); if empty, generates a peer keypair
+moonfin_proxy_wg_peer_public_key: ""
+
+# OpenBao KV-v2 lookup (matches OpenTofu VAULT_ADDR/BAO_ADDR & VAULT_TOKEN/BAO_TOKEN)
+moonfin_proxy_openbao_addr: >-
+  {{ lookup('env', 'VAULT_ADDR')
+  | default(lookup('env', 'BAO_ADDR'), true)
+  | default(homelab_openbao_endpoint | default('', true), true) }}
+moonfin_proxy_openbao_token: "{{ lookup('env', 'VAULT_TOKEN') | default(lookup('env', 'BAO_TOKEN'), true) | default('', true) }}"
+moonfin_proxy_openbao_mount: "kv"
+moonfin_proxy_openbao_secret_path: "homelab/cloudflare"
+moonfin_proxy_openbao_secret_key: "dns_api_token"
+moonfin_proxy_openbao_email_key: "acme_email"
+moonfin_proxy_cf_api_token_override: "{{ lookup('env', 'CF_API_TOKEN') | default('', true) }}"
+
+# Pinned reproducible Caddy + caddy-dns/cloudflare build versions & checksums
+moonfin_proxy_go_version: "1.27.5"
+moonfin_proxy_go_sha256: "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+moonfin_proxy_xcaddy_version: "0.4.7"
+moonfin_proxy_xcaddy_sha512: "99fd895a7b7799b18c43ea0915777d8701aaab2a010035b23495c28b4ae429edccd70adb9a01106180f8d9333d9b5df41e74f9702ce0e1cffcf8840698a9ab93"
+moonfin_proxy_caddy_version: "v2.11.9"
+moonfin_proxy_cloudflare_plugin_version: "v0.2.4"
+moonfin_proxy_caddy_binary: "/usr/local/bin/caddy"
+
+# Minimal OS packages (no Docker/Podman runtimes)
+moonfin_proxy_packages:
+  - ca-certificates
+  - sudo
+  - openssh-server
+  - nftables
+  - unattended-upgrades
+  - apt-listchanges
+  - systemd-timesyncd
+  - tar
+  - gzip
+  - libcap2-bin
+
+moonfin_proxy_disable_services:
+  - rpcbind.service
+  - avahi-daemon.service
+  - cups.service
+  - exim4.service
+  - postfix.service

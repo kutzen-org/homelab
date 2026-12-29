@@ -1,0 +1,5 @@
+FROM docker.io/library/caddy:{{ caddy_version }}-builder-alpine AS builder
+RUN xcaddy build --with github.com/caddy-dns/cloudflare
+
+FROM docker.io/library/caddy:{{ caddy_version }}-alpine
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy

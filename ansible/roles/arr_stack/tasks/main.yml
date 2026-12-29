@@ -1,9 +1,64 @@
 ---
+- name: Verify VPN credentials are provided when Gluetun is enabled
+  ansible.builtin.assert:
+    that: >-
+      (gluetun_vpn_type == 'wireguard'
+        and gluetun_wireguard_private_key | length > 0
+        and gluetun_wireguard_addresses | length > 0)
+      or
+      (gluetun_vpn_type != 'wireguard'
+        and gluetun_openvpn_user | length > 0
+        and gluetun_openvpn_password | length > 0)
+    fail_msg: >-
+      Set ProtonVPN credentials for gluetun_vpn_type={{ gluetun_vpn_type }}
+      (PROTONVPN_WIREGUARD_PRIVATE_KEY/ADDRESSES or PROTONVPN_OPENVPN_USER/PASSWORD).
+    quiet: true
+  when: gluetun_enabled
+
 - name: Ensure tun kernel module is loaded for VPN kill-switch
   community.general.modprobe:
     name: tun
     state: present
   when: gluetun_enabled
+
+- name: Prepare and mount dedicated media data disk
+  when: arr_data_disk_device | length > 0
+  block:
+    - name: Check that dedicated media data disk device exists
+      ansible.builtin.stat:
+        path: "{{ arr_data_disk_device }}"
+      register: arr_data_disk_stat
+
+    - name: Assert dedicated media data disk device is attached
+      ansible.builtin.assert:
+        that:
+          - arr_data_disk_stat.stat.exists
+        fail_msg: >-
+          Expected data disk at {{ arr_data_disk_device }} was not found.
+          Verify data_disk is attached in Proxmox before deploying arr_stack.
+
+    - name: Ensure filesystem exists on dedicated media data disk
+      community.general.filesystem:
+        fstype: "{{ arr_data_disk_fstype }}"
+        dev: "{{ arr_data_disk_device }}"
+        opts: "-E nodiscard,lazy_itable_init=1,lazy_journal_init=1"
+        force: false
+
+    - name: Ensure media data mountpoint directory exists
+      ansible.builtin.file:
+        path: "{{ arr_data_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Mount dedicated media data disk persistently at arr_data_dir
+      ansible.posix.mount:
+        path: "{{ arr_data_dir }}"
+        src: "{{ arr_data_disk_device }}"
+        fstype: "{{ arr_data_disk_fstype }}"
+        opts: defaults,noatime,nofail
+        state: mounted
 
 - name: Create base directories for all media stack services
   ansible.builtin.file:
@@ -21,17 +76,21 @@
     - "{{ arr_config_dir }}/sonarr"
     - "{{ arr_config_dir }}/prowlarr"
     - "{{ arr_config_dir }}/seerr"
-    - "{{ arr_config_dir }}/moonfin"
     - "{{ arr_config_dir }}/dispatcharr"
     - "{{ arr_config_dir }}/jellyball"
     - "{{ arr_config_dir }}/recyclarr"
+    - "{{ arr_config_dir }}/maintainerr"
     - "{{ arr_config_dir }}/tracearr"
+    - "{{ arr_config_dir }}/tracearr/backup"
     - "{{ arr_config_dir }}/bookorbit"
     - "{{ arr_config_dir }}/notifiarr"
     - "{{ arr_config_dir }}/lidarr"
     - "{{ arr_config_dir }}/kima"
+    - "{{ arr_config_dir }}/bazarr"
+    - "{{ arr_config_dir }}/cleanuparr"
     - "{{ arr_config_dir }}/gluetun"
     - "{{ arr_config_dir }}/qbittorrent"
+    - "{{ arr_data_dir }}"
     - "{{ arr_media_dir }}"
     - "{{ arr_media_dir }}/movies"
     - "{{ arr_media_dir }}/tv"
@@ -39,6 +98,200 @@
     - "{{ arr_media_dir }}/games"
     - "{{ arr_media_dir }}/books"
     - "{{ arr_downloads_dir }}"
+    - "{{ arr_downloads_dir }}/incomplete"
+    - "{{ arr_downloads_dir }}/movies"
+    - "{{ arr_downloads_dir }}/tv"
+    - "{{ arr_downloads_dir }}/music"
+    - "{{ arr_downloads_dir }}/books"
+
+- name: Create BookOrbit Postgres data directory
+  ansible.builtin.file:
+    path: "{{ arr_config_dir }}/bookorbit-db"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create Tracearr Postgres and Redis data directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ arr_config_dir }}/tracearr-postgres"
+      mode: "0700"
+    - path: "{{ arr_config_dir }}/tracearr-redis"
+      mode: "0755"
+
+- name: Ensure persistent BookOrbit secret files exist
+  ansible.builtin.copy:
+    dest: "{{ arr_config_dir }}/bookorbit/.secret_{{ item }}"
+    content: "{{ lookup('ansible.builtin.password', '/dev/null length=48 chars=ascii_letters,digits') }}"
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+  loop:
+    - db_password
+    - jwt_secret
+    - bootstrap_token
+  no_log: true
+
+- name: Read persistent BookOrbit secret files
+  ansible.builtin.slurp:
+    src: "{{ arr_config_dir }}/bookorbit/.secret_{{ item }}"
+  register: arr_bookorbit_secret_slurp
+  loop:
+    - db_password
+    - jwt_secret
+    - bootstrap_token
+  no_log: true
+
+- name: Resolve BookOrbit runtime secrets
+  ansible.builtin.set_fact:
+    arr_bookorbit_db_password: >-
+      {{ bookorbit_db_password if (bookorbit_db_password | length > 0)
+      else (arr_bookorbit_secret_slurp.results[0].content | b64decode | trim) }}
+    arr_bookorbit_jwt_secret: >-
+      {{ bookorbit_jwt_secret if (bookorbit_jwt_secret | length > 0)
+      else (arr_bookorbit_secret_slurp.results[1].content | b64decode | trim) }}
+    arr_bookorbit_bootstrap_token: >-
+      {{ bookorbit_setup_bootstrap_token if (bookorbit_setup_bootstrap_token | length > 0)
+      else (arr_bookorbit_secret_slurp.results[2].content | b64decode | trim) }}
+  no_log: true
+
+- name: Ensure persistent BookOrbit encryption key files exist
+  ansible.builtin.copy:
+    dest: "{{ arr_config_dir }}/bookorbit/.secret_{{ item }}"
+    content: "{{ lookup('ansible.builtin.password', '/dev/null length=64 chars=hexdigits') | lower }}"
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+  loop:
+    - book_request_encryption_key
+    - email_encryption_key
+    - ai_encryption_key
+  no_log: true
+
+- name: Read persistent BookOrbit encryption key files
+  ansible.builtin.slurp:
+    src: "{{ arr_config_dir }}/bookorbit/.secret_{{ item }}"
+  register: arr_bookorbit_enc_slurp
+  loop:
+    - book_request_encryption_key
+    - email_encryption_key
+    - ai_encryption_key
+  no_log: true
+
+- name: Resolve BookOrbit encryption key facts
+  ansible.builtin.set_fact:
+    arr_bookorbit_request_encryption_key: >-
+      {{ bookorbit_request_encryption_key if (bookorbit_request_encryption_key | length > 0)
+      else (arr_bookorbit_enc_slurp.results[0].content | b64decode | trim) }}
+    arr_bookorbit_email_encryption_key: >-
+      {{ bookorbit_email_encryption_key if (bookorbit_email_encryption_key | length > 0)
+      else (arr_bookorbit_enc_slurp.results[1].content | b64decode | trim) }}
+    arr_bookorbit_ai_encryption_key: >-
+      {{ bookorbit_ai_encryption_key if (bookorbit_ai_encryption_key | length > 0)
+      else (arr_bookorbit_enc_slurp.results[2].content | b64decode | trim) }}
+  no_log: true
+
+- name: Ensure persistent Recyclarr v9 API key file exists
+  ansible.builtin.copy:
+    dest: "{{ arr_config_dir }}/recyclarr/.api_key"
+    content: >-
+      {{ recyclarr_api_key if (recyclarr_api_key | length > 0)
+      else lookup('ansible.builtin.password', '/dev/null length=48 chars=ascii_letters,digits') }}
+    owner: "{{ arr_puid }}"
+    group: "{{ arr_pgid }}"
+    mode: "0600"
+    force: false
+  no_log: true
+
+- name: Ensure persistent Recyclarr v9 Web UI password file exists
+  ansible.builtin.copy:
+    dest: "{{ arr_config_dir }}/recyclarr/.auth_password"
+    content: >-
+      {{ recyclarr_auth_password if (recyclarr_auth_password | length > 0)
+      else lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}
+    owner: "{{ arr_puid }}"
+    group: "{{ arr_pgid }}"
+    mode: "0600"
+    force: false
+  when: recyclarr_auth_oidc_issuer | length == 0
+  no_log: true
+
+- name: Seed default Recyclarr v9 settings.yml with cron schedule
+  ansible.builtin.copy:
+    dest: "{{ arr_config_dir }}/recyclarr/settings.yml"
+    owner: "{{ arr_puid }}"
+    group: "{{ arr_pgid }}"
+    mode: "0644"
+    force: false
+    content: |
+      # yaml-language-server: $schema=https://schemas.recyclarr.dev/latest/settings-schema.json
+      server:
+        schedule:
+          cron: "{{ recyclarr_cron }}"
+
+- name: Deploy starter Recyclarr TRaSH Guides config
+  ansible.builtin.template:
+    src: recyclarr.yml.j2
+    dest: "{{ arr_config_dir }}/recyclarr/recyclarr.yml"
+    owner: "{{ arr_puid }}"
+    group: "{{ arr_pgid }}"
+    mode: "0644"
+    force: false
+
+- name: Check for Radarr config.xml
+  ansible.builtin.stat:
+    path: "{{ arr_config_dir }}/radarr/config.xml"
+  register: arr_radarr_cfg
+
+- name: Check for Sonarr config.xml
+  ansible.builtin.stat:
+    path: "{{ arr_config_dir }}/sonarr/config.xml"
+  register: arr_sonarr_cfg
+
+- name: Sync Radarr and Sonarr API keys into Recyclarr secrets.yml
+  when:
+    - arr_radarr_cfg.stat.exists
+    - arr_sonarr_cfg.stat.exists
+  block:
+    - name: Read Radarr config.xml
+      ansible.builtin.slurp:
+        src: "{{ arr_config_dir }}/radarr/config.xml"
+      register: arr_radarr_cfg_slurp
+      no_log: true
+
+    - name: Read Sonarr config.xml
+      ansible.builtin.slurp:
+        src: "{{ arr_config_dir }}/sonarr/config.xml"
+      register: arr_sonarr_cfg_slurp
+      no_log: true
+
+    - name: Extract Radarr and Sonarr API keys
+      ansible.builtin.set_fact:
+        arr_radarr_api_key: >-
+          {{ (arr_radarr_cfg_slurp.content | b64decode | regex_search('<ApiKey>([^<]+)</ApiKey>', '\1') | default([], true) | first) | default('', true) }}
+        arr_sonarr_api_key: >-
+          {{ (arr_sonarr_cfg_slurp.content | b64decode | regex_search('<ApiKey>([^<]+)</ApiKey>', '\1') | default([], true) | first) | default('', true) }}
+      no_log: true
+
+    - name: Write Recyclarr secrets.yml
+      ansible.builtin.copy:
+        dest: "{{ arr_config_dir }}/recyclarr/secrets.yml"
+        owner: "{{ arr_puid }}"
+        group: "{{ arr_pgid }}"
+        mode: "0600"
+        content: |
+          radarr_api_key: {{ arr_radarr_api_key | to_json }}
+          sonarr_api_key: {{ arr_sonarr_api_key | to_json }}
+      when:
+        - arr_radarr_api_key | length > 0
+        - arr_sonarr_api_key | length > 0
+      no_log: true
 
 - name: Deploy comprehensive media stack compose template
   ansible.builtin.template:
@@ -46,11 +299,81 @@
     dest: "{{ arr_base_dir }}/docker-compose.yml"
     owner: root
     group: root
-    mode: "0644"
+    mode: "0600"
+  no_log: true
 
-- name: Start media stack via Podman Compose
+- name: Start media stack via podman-compose
   ansible.builtin.command:
-    cmd: podman compose -f docker-compose.yml up -d
+    cmd: podman-compose -f docker-compose.yml up -d
     chdir: "{{ arr_base_dir }}"
   register: compose_result
-  changed_when: "'Started' in compose_result.stdout or 'Creating' in compose_result.stdout"
+  changed_when: >-
+    'podman run' in (compose_result.stdout ~ compose_result.stderr)
+    or 'podman start' in (compose_result.stdout ~ compose_result.stderr)
+    or 'Creating' in (compose_result.stdout ~ compose_result.stderr)
+    or 'Started' in (compose_result.stdout ~ compose_result.stderr)
+
+- name: Configure automatic qbittorrent netns sync watchdog for gluetun restarts
+  when: gluetun_enabled
+  block:
+    - name: Deploy qbittorrent netns sync watchdog script
+      ansible.builtin.template:
+        src: arr-qbt-netns-sync.sh.j2
+        dest: /usr/local/sbin/arr-qbt-netns-sync.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy qbittorrent netns sync systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-qbt-netns-sync.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Keep qbittorrent attached to gluetun's live network namespace
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/local/sbin/arr-qbt-netns-sync.sh
+      register: arr_qbt_sync_service
+
+    - name: Deploy qbittorrent netns sync systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-qbt-netns-sync.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Check qbittorrent/gluetun network namespace every minute
+
+          [Timer]
+          OnBootSec=60s
+          OnUnitActiveSec=60s
+          AccuracySec=15s
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_qbt_sync_timer
+
+    - name: Reload systemd daemon when qbittorrent netns sync units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_qbt_sync_service.changed or arr_qbt_sync_timer.changed
+
+    - name: Check if arr-qbt-netns-sync.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/arr-qbt-netns-sync.timer
+      register: arr_qbt_sync_timer_stat
+      check_mode: false
+
+    - name: Enable and start qbittorrent netns sync timer
+      ansible.builtin.systemd_service:
+        name: arr-qbt-netns-sync.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or arr_qbt_sync_timer_stat.stat.exists

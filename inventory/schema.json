@@ -4,6 +4,7 @@
   "description": "Declarative schema for homelab hardware, nodes, subnets, and workloads",
   "type": "object",
   "required": ["version", "cluster", "nodes", "networks"],
+  "additionalProperties": false,
   "properties": {
     "version": {
       "type": "string"
@@ -11,17 +12,35 @@
     "cluster": {
       "type": "object",
       "required": ["name", "domain"],
+      "additionalProperties": false,
       "properties": {
         "name": { "type": "string" },
         "domain": { "type": "string" },
         "tailnet": { "type": "string" },
         "proxmox_version": { "type": "string" },
+        "proxmox_insecure": { "type": "boolean" },
         "secrets_manager": {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "type": { "type": "string" },
             "endpoint": { "type": "string" },
             "tailscale_secret_path": { "type": "string" }
+          }
+        },
+        "firewall": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "input_policy": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+            "output_policy": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+            "forward_policy": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+            "admin_cidrs": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "tailscale_udp_port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 }
           }
         }
       }
@@ -31,14 +50,18 @@
       "additionalProperties": {
         "type": "object",
         "required": ["ip", "management_interface", "datastores"],
+        "additionalProperties": false,
         "properties": {
           "ip": { "type": "string" },
+          "ssh_address": { "type": "string" },
           "management_interface": { "type": "string" },
           "cpu_model": { "type": "string" },
           "cores": { "type": "integer" },
           "memory_gb": { "type": "integer" },
+          "template_vm_id": { "type": "integer" },
           "datastores": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
               "vm_disks": { "type": "string" },
               "snippets": { "type": "string" },
@@ -57,6 +80,7 @@
       "additionalProperties": {
         "type": "object",
         "required": ["cidr"],
+        "additionalProperties": false,
         "properties": {
           "cidr": { "type": "string" },
           "gateway": { "type": ["string", "null"] },
@@ -70,9 +94,11 @@
       "additionalProperties": {
         "type": "object",
         "required": ["vmid", "os"],
+        "additionalProperties": false,
         "properties": {
           "vmid": { "type": "integer" },
           "os": { "type": "string" },
+          "node": { "type": "string" },
           "description": { "type": "string" }
         }
       }
@@ -82,19 +108,95 @@
       "additionalProperties": {
         "type": "object",
         "required": ["node", "vmid"],
+        "additionalProperties": false,
         "properties": {
           "node": { "type": "string" },
           "vmid": { "type": "integer" },
           "type": { "type": "string", "enum": ["vm", "lxc"] },
           "ip": { "type": "string" },
+          "gateway": { "type": ["string", "null"] },
+          "bridge": { "type": "string" },
+          "vlan_id": { "type": ["integer", "null"] },
+          "datastore_id": { "type": ["string", "null"] },
           "cores": { "type": "integer" },
           "memory_mb": { "type": "integer" },
-          "template_vmid": { "type": "integer" },
+          "disk_size_gb": { "type": ["integer", "null"], "minimum": 1 },
+          "disk_interface": { "type": "string" },
+          "data_disk": {
+            "type": ["object", "null"],
+            "required": ["datastore_id", "size_gb"],
+            "additionalProperties": false,
+            "properties": {
+              "datastore_id": { "type": "string" },
+              "size_gb": { "type": "integer", "minimum": 1 },
+              "interface": { "type": "string" },
+              "file_format": { "type": "string", "enum": ["qcow2", "raw", "vmdk"] }
+            }
+          },
+          "template_vmid": { "type": ["integer", "null"] },
+          "template_file_id": { "type": ["string", "null"] },
+          "template_url": { "type": ["string", "null"] },
+          "template_checksum": { "type": ["string", "null"] },
+          "template_checksum_algorithm": {
+            "type": ["string", "null"],
+            "enum": ["md5", "sha1", "sha224", "sha256", "sha384", "sha512", null]
+          },
+          "unprivileged": { "type": "boolean" },
+          "swap_mb": { "type": "integer", "minimum": 0 },
+          "dns_servers": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "dns_domain": { "type": ["string", "null"] },
+          "nesting": { "type": "boolean" },
+          "keyctl": { "type": "boolean" },
+          "os_type": { "type": "string" },
+          "on_boot": { "type": "boolean" },
+          "description": { "type": "string" },
+          "firewall": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "properties": {
+              "nic_firewall": { "type": "boolean" },
+              "enabled": { "type": "boolean" },
+              "input_policy": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+              "output_policy": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+              "dhcp": { "type": "boolean" },
+              "ipfilter": { "type": "boolean" },
+              "macfilter": { "type": "boolean" },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "action"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "type": { "type": "string", "enum": ["in", "out"] },
+                    "action": { "type": "string", "enum": ["ACCEPT", "DROP", "REJECT"] },
+                    "proto": { "type": "string" },
+                    "source": { "type": "string" },
+                    "dest": { "type": "string" },
+                    "sport": { "type": ["string", "integer"] },
+                    "dport": { "type": ["string", "integer"] },
+                    "comment": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "log": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": true
+          },
           "tailscale": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
               "enabled": { "type": "boolean" },
               "ssh": { "type": "boolean" },
+              "operator": { "type": "string" },
               "tags": {
                 "type": "array",
                 "items": { "type": "string" }
@@ -103,6 +205,7 @@
           },
           "vpn": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
               "provider": { "type": "string" },
               "service": { "type": "string" },
