@@ -14,7 +14,12 @@
 {% if media_host | length > 0 %}
     # Media Streaming (Jellyfin)
     @media host media.{{ caddy_domain }}
+    @moonfin_emulator path_regexp (?i)^/moonfin/emulatorjs/
     handle @media {
+        header @moonfin_emulator {
+            ?Cross-Origin-Embedder-Policy "credentialless"
+            ?Cross-Origin-Resource-Policy "same-origin"
+        }
         reverse_proxy {{ media_host }}:8096
     }
 
@@ -134,6 +139,11 @@ media.{{ caddy_domain }} {
 {% if caddy_tls_mode == 'internal' %}
     tls internal
 {% endif %}
+    @moonfin_emulator path_regexp (?i)^/moonfin/emulatorjs/
+    header @moonfin_emulator {
+        ?Cross-Origin-Embedder-Policy "credentialless"
+        ?Cross-Origin-Resource-Policy "same-origin"
+    }
     reverse_proxy {{ media_host }}:8096
 }
 

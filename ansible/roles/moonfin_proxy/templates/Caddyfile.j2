@@ -52,6 +52,15 @@
 	@root path /
 	redir @root /Moonfin/Web/ 302
 
+	# Moonfin /Moonfin/Web/ sends COOP: same-origin + COEP: credentialless,
+	# so its EmulatorJS iframe must also send COEP: credentialless or browsers
+	# refuse to embed it ("refused to connect").
+	@moonfin_emulator path_regexp (?i)^/moonfin/emulatorjs/
+	header @moonfin_emulator {
+		?Cross-Origin-Embedder-Policy "credentialless"
+		?Cross-Origin-Resource-Policy "same-origin"
+	}
+
 	# Preserve /Moonfin/ (including Seerr proxy & Watch Party) and API routes
 	reverse_proxy {{ moonfin_proxy_upstream_ip }}:{{ moonfin_proxy_upstream_port }} {
 		flush_interval -1
