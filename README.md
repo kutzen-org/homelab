@@ -16,7 +16,7 @@ Live cluster inventory, operational state, and secrets live separately in a priv
 flowchart LR
   Config["Private Config Repo\n(homelab.yml / tfvars / backend.hcl)"]
   OpenBao["OpenBao\n(Secrets)"]
-  Tofu["OpenTofu\n(Proxmox VMs + Cloud-Init)"]
+  Tofu["OpenTofu\n(Proxmox VMs, LXCs & Firewall)"]
   Ansible["Ansible\n(Dynamic Inventory + Roles)"]
 
   Config --> Tofu
@@ -24,7 +24,7 @@ flowchart LR
   Config --> Ansible
 
   subgraph Cluster["3-Node Proxmox VE Cluster (Tailscale Mesh)"]
-    Node1["node-01\ningress-01 (Caddy)\nagent-01 / dev-01"]
+    Node1["node-01\ningress-01 (Caddy)\nmoonfin-proxy (Edge LXC)\nagent-01 / dev-01"]
     Node2["node-02\nmedia-01 (*arr + Gluetun)\nphotos-01 (Immich)"]
     Node3["node-03\nsync-01 (Syncthing)"]
   end
@@ -40,7 +40,8 @@ flowchart LR
 | `common` | Base packages, `fail2ban` (systemd backend), `unattended-upgrades` | — | all workloads |
 | `podman` | Podman engine, Docker-compatible socket symlink, user lingering | — | container hosts |
 | `caddy` | Caddy reverse proxy (`tls internal` for `.internal`/`.lan`, Cloudflare DNS-01 wildcard TLS via `CLOUDFLARE_API_TOKEN` + `ACME_EMAIL`, or HTTP-01 ACME) | `80`, `443` | `ingress-01` |
-| `arr_stack` | Jellyfin, Radarr, Sonarr, Prowlarr, Seerr, Bazarr, Cleanuparr, Dispatcharr, Jellyball, Recyclarr, Tracearr, BookOrbit (+ pgvector), FlareSolverr, Notifiarr, Lidarr, Kima, Gluetun (ProtonVPN), qBittorrent | `8096`, `7878`, `8989`, `9696`, `5055`, `6767`, `11011`, `9191`, `8000`, `3001`, `8787`, `8191`, `5454`, `8686`, `3030`, `8080`, `6881` | `media-01` |
+| `moonfin_proxy` | Isolated unprivileged LXC edge reverse proxy (native Caddy + Cloudflare DNS-01 TLS, `nftables` egress hardening, optional WireGuard + PROXY protocol v2) | `443`, `51820/udp` | `moonfin-proxy` |
+| `arr_stack` | Jellyfin, Radarr, Sonarr, Prowlarr, Seerr, Bazarr, Cleanuparr, Dispatcharr, Jellyball, Recyclarr (+ Web UI), Maintainerr, Tracearr, BookOrbit (+ pgvector), FlareSolverr, Notifiarr, Lidarr, Kima, Gluetun (ProtonVPN), qBittorrent | `8096`, `7878`, `8989`, `9696`, `5055`, `6767`, `11011`, `9191`, `8000`, `7982`, `6246`, `3001`, `8787`, `8191`, `5454`, `8686`, `3030`, `8080`, `6881` | `media-01` |
 | `immich` | Immich server, machine learning, Valkey, Postgres (VectorChord) | `2283` | `photos-01` |
 | `syncthing` | Syncthing continuous file sync | `8384`, `22000`, `21027` | `sync-01` |
 | `agentic_coding` | Build tools, `uv`, `pixi`, Antigravity CLI, `tmux` | — | `agent-01` |
@@ -48,8 +49,8 @@ flowchart LR
 ## Repository Layout
 
 - `inventory/` — JSON Schema (`schema.json`), validator (`validate.py`), and sanitized `homelab.example.yml`.
-- `opentofu/` — Reusable Proxmox VM Cloud-Init module and root configuration driven by `var.inventory_path`.
-- `ansible/` — Dynamic inventory (`inventories/homelab.py`), playbooks, and Podman Compose service roles (`common`, `podman`, `arr_stack`, `immich`, `caddy`, `syncthing`, `agentic_coding`).
+- `opentofu/` — Root configuration driven by `var.inventory_path`, including `modules/proxmox-vm/` (VM Cloud-Init), `modules/proxmox-lxc/` (unprivileged LXC), `firewall.tf` (declarative Proxmox VE firewall), and `encryption.tf` (native AES-GCM state encryption).
+- `ansible/` — Dynamic inventory (`inventories/homelab.py`), playbooks, and service roles (`common`, `podman`, `arr_stack`, `immich`, `caddy`, `moonfin_proxy`, `syncthing`, `agentic_coding`).
 - `pixi.toml` / `pixi.lock` — Reproducible CLI toolchain (`opentofu`, `ansible`, `ansible-lint`, `ruff`, `pyyaml`, `jsonschema`).
 
 ## Quick Start
@@ -76,17 +77,17 @@ export AWS_SECRET_ACCESS_KEY="<r2-secret-access-key>"
 export PROXMOX_VE_ENDPOINT="https://pve.example.internal:8006/"
 export PROXMOX_VE_API_TOKEN="terraform@pve!automation=<TOKEN_UUID>"
 export VAULT_ADDR="https://vault.example.internal"
-export VAULT_TOKEN="<OPENBAO_TOKEN>"
+export VAULT_TOKEN="$(bao print token)" # or <OPENBAO_TOKEN>
 # Or, when use_openbao = false:
 # export TAILSCALE_OAUTH_CLIENT_ID="<tskey-client-...>"
 # export TAILSCALE_OAUTH_CLIENT_SECRET="<tskey-client-secret>"
 
-tofu -chdir=opentofu init -backend-config=../../homelab-config/backend.hcl
+pixi run tofu -chdir=opentofu init -backend-config=../../homelab-config/backend.hcl
 # First-time migration from local state:
-# tofu -chdir=opentofu init -backend-config=../../homelab-config/backend.hcl -migrate-state
+# pixi run tofu -chdir=opentofu init -backend-config=../../homelab-config/backend.hcl -migrate-state
 
-tofu -chdir=opentofu plan -var-file=../../homelab-config/terraform.tfvars
-tofu -chdir=opentofu apply -var-file=../../homelab-config/terraform.tfvars
+pixi run tofu -chdir=opentofu plan -var-file=../../homelab-config/terraform.tfvars
+pixi run tofu -chdir=opentofu apply -var-file=../../homelab-config/terraform.tfvars
 ```
 
 ### 3. Configure Workloads (Ansible)
@@ -95,6 +96,6 @@ tofu -chdir=opentofu apply -var-file=../../homelab-config/terraform.tfvars
 cd ansible
 export HOMELAB_INVENTORY="../../homelab-config/homelab.yml"
 
-ansible workloads -m ping
-ansible-playbook playbooks/site.yml
+pixi run ansible workloads -m ping
+pixi run ansible-playbook playbooks/site.yml
 ```
