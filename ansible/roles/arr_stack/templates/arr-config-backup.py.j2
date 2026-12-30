@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Create consistent nightly backups of arr_stack configs and databases."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+
+CONFIG_DIR = Path("{{ arr_config_dir }}")
+BACKUP_DIR = Path("{{ arr_backup_dir }}")
+WEBHOOK_FILE = Path("{{ arr_config_dir }}/.disk-alert-webhook")
+BOOKORBIT_DB_USER = "{{ bookorbit_db_user }}"
+BOOKORBIT_DB_NAME = "{{ bookorbit_db_name }}"
+KEEP_DAYS = {{ arr_backup_keep_days | int }}
+MIN_KEEP = 3
+USER_AGENT = "homelab-backup/1.0"
+
+SQLITE_TARGETS = [
+    ("jellyfin/data/jellyfin.db", "db/jellyfin.db"),
+    ("maintainerr/maintainerr.sqlite", "db/maintainerr.sqlite"),
+    ("radarr/radarr.db", "db/radarr.db"),
+    ("sonarr/sonarr.db", "db/sonarr.db"),
+    ("prowlarr/prowlarr.db", "db/prowlarr.db"),
+    ("bazarr/db/bazarr.db", "db/bazarr.db"),
+    ("seerr/db/db.sqlite3", "db/seerr.sqlite3"),
+]
+
+TAR_EXCLUDES = [
+    "*/jellyfin-cache",
+    "*/jellyfin/cache",
+    "*/jellyfin/metadata",
+    "*/jellyfin/log",
+    "*/jellyfin/plugins/configurations/Moonfin/gamemeta",
+    "*/jellyfin/plugins/configurations/Moonfin/cache",
+    "*/tracearr/image-cache",
+    "*/tracearr/backup",
+    "*/tracearr-postgres",
+    "*/tracearr-redis",
+    "*/bookorbit-db",
+    "*/MediaCover",
+    "*/Backups",
+    "*/backup",
+    "*/backups",
+    "*/logs",
+    "*/cache",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
+    "*.sqlite",
+    "*.sqlite-wal",
+    "*.sqlite-shm",
+    "*.sqlite3",
+    "*.sqlite3-wal",
+    "*.sqlite3-shm",
+]
+
+
+def send_failure_alert(msg: str) -> None:
+    if not WEBHOOK_FILE.exists():
+        return
+    url = WEBHOOK_FILE.read_text(encoding="utf-8").strip()
+    if not url:
+        return
+    payload = {
+        "embeds": [
+            {
+                "title": "🚨 arr_stack Backup Failed",
+                "description": msg[:1800],
+                "color": 0xE74C3C,
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        ]
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=15).close()
+    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        print(f"Failed to send Discord alert: {exc}", file=sys.stderr)
+
+
+def dump_postgres(cmd: list[str], dest: Path, label: str) -> None:
+    proc = subprocess.run(cmd, capture_output=True, timeout=300)
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(
+            f"{label} pg_dump failed (rc={proc.returncode}): "
+            f"{proc.stderr.decode('utf-8', errors='replace').strip()[:400]}"
+        )
+    dest.write_bytes(proc.stdout)
+    print(f"Dumped {label}: {len(proc.stdout)} bytes")
+
+
+def backup_sqlite(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+    dst_conn = sqlite3.connect(str(dest))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    print(f"Backed up SQLite {src.relative_to(CONFIG_DIR)}: {dest.stat().st_size} bytes")
+
+
+def prune_backups() -> None:
+    archives = sorted(
+        BACKUP_DIR.glob("arr-stack-backup-*.tar.gz"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    cutoff = datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)
+    for idx, arch in enumerate(archives):
+        if idx < MIN_KEEP:
+            continue
+        mtime = datetime.fromtimestamp(arch.stat().st_mtime, tz=timezone.utc)
+        if mtime < cutoff:
+            arch.unlink(missing_ok=True)
+            print(f"Pruned old backup: {arch.name}")
+
+
+def run_backup(dry_run: bool = False) -> int:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    archive_path = BACKUP_DIR / f"arr-stack-backup-{stamp}.tar.gz"
+    if dry_run:
+        print(f"[dry-run] Would write backup to {archive_path} (keep {KEEP_DAYS}d, min {MIN_KEEP})")
+        for rel, _ in SQLITE_TARGETS:
+            p = CONFIG_DIR / rel
+            print(f"  sqlite {'OK' if p.exists() else 'MISSING'}: {p}")
+        return 0
+
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(BACKUP_DIR, 0o700)
+
+    with tempfile.TemporaryDirectory(prefix="arr-backup-") as td:
+        stage = Path(td)
+        db_dir = stage / "db"
+        db_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Postgres dumps
+        dump_postgres(
+            ["podman", "exec", "bookorbit-db", "pg_dump", "-U", BOOKORBIT_DB_USER, BOOKORBIT_DB_NAME],
+            db_dir / "bookorbit.sql",
+            "bookorbit-db",
+        )
+        dump_postgres(
+            ["podman", "exec", "tracearr", "su", "-", "postgres", "-c", "pg_dump tracearr"],
+            db_dir / "tracearr.sql",
+            "tracearr",
+        )
+
+        # 2. Safe online SQLite backups
+        for rel_src, rel_dst in SQLITE_TARGETS:
+            src = CONFIG_DIR / rel_src
+            if src.exists():
+                backup_sqlite(src, stage / rel_dst)
+
+        # 3. Lightweight config tar (excluding large caches/media/live DBs)
+        cfg_tar = stage / "config-files.tar.gz"
+        tar_cmd = ["tar", "-czf", str(cfg_tar)]
+        for pat in TAR_EXCLUDES:
+            tar_cmd.extend(["--exclude", pat])
+        tar_cmd.extend(["-C", str(CONFIG_DIR.parent), CONFIG_DIR.name])
+        proc = subprocess.run(tar_cmd, capture_output=True, text=True, timeout=300)
+        # tar exits 1 when a live file changes during read (e.g. active logs/WAL); allow 0 or 1
+        if proc.returncode not in (0, 1):
+            raise RuntimeError(f"config tar failed (rc={proc.returncode}): {proc.stderr.strip()[:400]}")
+        print(f"Archived config files: {cfg_tar.stat().st_size} bytes")
+
+        # 4. Bundle into final archive atomically
+        tmp_archive = BACKUP_DIR / f".arr-stack-backup-{stamp}.tar.gz.tmp"
+        with tarfile.open(tmp_archive, "w:gz") as tf:
+            tf.add(db_dir, arcname="db")
+            tf.add(cfg_tar, arcname="config-files.tar.gz")
+        os.chmod(tmp_archive, 0o600)
+        tmp_archive.rename(archive_path)
+
+        latest = BACKUP_DIR / "latest.tar.gz"
+        tmp_link = BACKUP_DIR / ".latest.tar.gz.tmp"
+        tmp_link.unlink(missing_ok=True)
+        tmp_link.symlink_to(archive_path.name)
+        tmp_link.rename(latest)
+
+        size_mb = archive_path.stat().st_size / (1000 * 1000)
+        print(f"Backup complete: {archive_path} ({size_mb:.2f} MB)")
+
+    prune_backups()
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    try:
+        return run_backup(dry_run=args.dry_run)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        if not args.dry_run:
+            send_failure_alert(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -24,6 +24,12 @@ moonfin_proxy_admin_cidrs: []
 moonfin_proxy_acme_email: "{{ lookup('env', 'ACME_EMAIL') | default('', true) }}"
 moonfin_proxy_public_https_direct: true
 
+# Edge auth brute-force guard (scans Caddy JSON access logs -> /etc/caddy/blocked-ips.caddy)
+moonfin_proxy_auth_guard_enabled: true
+moonfin_proxy_auth_guard_threshold: 10
+moonfin_proxy_auth_guard_window_minutes: 10
+moonfin_proxy_auth_guard_ban_hours: 24
+
 # Optional outbound WireGuard tunnel (e.g. VPS reverse proxy -> isolated edge LXC)
 moonfin_proxy_wg_enabled: false
 moonfin_proxy_wg_interface: "wg0"

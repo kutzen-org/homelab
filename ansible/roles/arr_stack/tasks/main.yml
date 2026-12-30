@@ -94,6 +94,7 @@
     - "{{ arr_config_dir }}/notifiarr"
     - "{{ arr_config_dir }}/bazarr"
     - "{{ arr_config_dir }}/cleanuparr"
+    - "{{ arr_config_dir }}/jfa-go"
     - "{{ arr_config_dir }}/gluetun"
     - "{{ arr_config_dir }}/qbittorrent"
     - "{{ arr_data_dir }}"
@@ -552,3 +553,315 @@
         enabled: true
         state: started
       when: not ansible_check_mode or arr_disk_alert_timer_stat.stat.exists
+
+- name: Configure daily midnight stream summary report (Tracearr -> Discord)
+  when: arr_stream_report_enabled | bool
+  block:
+    - name: Persist daily stream summary Discord webhook URL when supplied
+      ansible.builtin.copy:
+        dest: "{{ arr_config_dir }}/.stream-report-webhook"
+        content: "{{ arr_stream_report_webhook_url | trim }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: arr_stream_report_webhook_url | length > 0
+      no_log: true
+
+    - name: Deploy daily stream summary report script
+      ansible.builtin.template:
+        src: arr-stream-daily-report.py.j2
+        dest: /usr/local/sbin/arr-stream-daily-report.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy daily stream summary report systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-stream-daily-report.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Send daily midnight Tracearr stream summary to Discord
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-stream-daily-report.py
+      register: arr_stream_report_service
+
+    - name: Deploy daily stream summary report systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-stream-daily-report.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Send daily midnight Tracearr stream summary to Discord
+
+          [Timer]
+          OnCalendar=*-*-* {{ arr_stream_report_time }} {{ arr_stream_report_timezone }}
+          AccuracySec=1min
+          Persistent=false
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_stream_report_timer
+
+    - name: Reload systemd daemon when daily stream summary report units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_stream_report_service.changed or arr_stream_report_timer.changed
+
+    - name: Check if arr-stream-daily-report.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/arr-stream-daily-report.timer
+      register: arr_stream_report_timer_stat
+      check_mode: false
+
+    - name: Enable and start daily stream summary report timer
+      ansible.builtin.systemd_service:
+        name: arr-stream-daily-report.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or arr_stream_report_timer_stat.stat.exists
+
+- name: Configure jfa-go BookOrbit signup bridge and user sync timer
+  when: jfago_bookorbit_bridge_enabled | bool
+  block:
+    - name: Deploy jfa-go BookOrbit signup bridge script
+      ansible.builtin.template:
+        src: jfa-bookorbit-bridge.py.j2
+        dest: /usr/local/sbin/jfa-bookorbit-bridge.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: jfago_bridge_script
+
+    - name: Deploy jfa-go BookOrbit signup bridge systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jfa-bookorbit-bridge.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=jfa-go to BookOrbit same-password signup bridge
+          After=network-online.target
+
+          [Service]
+          Type=simple
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/jfa-bookorbit-bridge.py
+          Restart=always
+          RestartSec=3
+
+          [Install]
+          WantedBy=multi-user.target
+      register: jfago_bridge_service
+
+    - name: Deploy Jellyfin to BookOrbit user sync script
+      ansible.builtin.template:
+        src: jellyfin-bookorbit-sync.py.j2
+        dest: /usr/local/sbin/jellyfin-bookorbit-sync.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy Jellyfin to BookOrbit user sync systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jellyfin-bookorbit-sync.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Sync disabled/deleted Jellyfin users to BookOrbit
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/jellyfin-bookorbit-sync.py
+      register: jf_bo_sync_service
+
+    - name: Deploy Jellyfin to BookOrbit user sync systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jellyfin-bookorbit-sync.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Sync disabled/deleted Jellyfin users to BookOrbit every 5 minutes
+
+          [Timer]
+          OnBootSec=2min
+          OnUnitActiveSec=5min
+          AccuracySec=30s
+
+          [Install]
+          WantedBy=timers.target
+      register: jf_bo_sync_timer
+
+    - name: Reload systemd daemon when jfa-go bridge or sync units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: jfago_bridge_service.changed or jf_bo_sync_service.changed or jf_bo_sync_timer.changed
+
+    - name: Enable and start jfa-go BookOrbit bridge service
+      ansible.builtin.systemd_service:
+        name: jfa-bookorbit-bridge.service
+        enabled: true
+        state: "{{ 'restarted' if jfago_bridge_script.changed else 'started' }}"
+      when: not ansible_check_mode
+
+    - name: Check if jellyfin-bookorbit-sync.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/jellyfin-bookorbit-sync.timer
+      register: jf_bo_sync_timer_stat
+      check_mode: false
+
+    - name: Enable and start Jellyfin to BookOrbit sync timer
+      ansible.builtin.systemd_service:
+        name: jellyfin-bookorbit-sync.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or jf_bo_sync_timer_stat.stat.exists
+
+- name: Configure nightly arr_stack config and database backups
+  when: arr_backup_enabled | bool
+  block:
+    - name: Deploy arr_stack backup script
+      ansible.builtin.template:
+        src: arr-config-backup.py.j2
+        dest: /usr/local/sbin/arr-config-backup.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy arr_stack backup systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-config-backup.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Nightly arr_stack config and database backup
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-config-backup.py
+      register: arr_backup_service
+
+    - name: Deploy arr_stack backup systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-config-backup.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Nightly arr_stack config and database backup
+
+          [Timer]
+          OnCalendar=*-*-* {{ arr_backup_time }} {{ arr_backup_timezone }}
+          AccuracySec=5min
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_backup_timer
+
+    - name: Reload systemd daemon when backup units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_backup_service.changed or arr_backup_timer.changed
+
+    - name: Check if arr-config-backup.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/arr-config-backup.timer
+      register: arr_backup_timer_stat
+      check_mode: false
+
+    - name: Enable and start arr_stack backup timer
+      ansible.builtin.systemd_service:
+        name: arr-config-backup.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or arr_backup_timer_stat.stat.exists
+
+- name: Configure notify-only container image update checker
+  when: arr_image_updates_enabled | bool
+  block:
+    - name: Deploy container image update checker script
+      ansible.builtin.template:
+        src: arr-image-updates.py.j2
+        dest: /usr/local/sbin/arr-image-updates.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy container image update checker systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-image-updates.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Check running Podman containers for upstream image updates (notify-only)
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-image-updates.py
+      register: arr_image_updates_service
+
+    - name: Deploy container image update checker systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-image-updates.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Daily notify-only Podman container image update check
+
+          [Timer]
+          OnCalendar=*-*-* {{ arr_image_updates_time }} {{ arr_image_updates_timezone }}
+          AccuracySec=5min
+          Persistent=false
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_image_updates_timer
+
+    - name: Reload systemd daemon when image update units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_image_updates_service.changed or arr_image_updates_timer.changed
+
+    - name: Check if arr-image-updates.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/arr-image-updates.timer
+      register: arr_image_updates_timer_stat
+      check_mode: false
+
+    - name: Enable and start container image update checker timer
+      ansible.builtin.systemd_service:
+        name: arr-image-updates.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or arr_image_updates_timer_stat.stat.exists
+
+- name: Reconcile declarative app configuration files
+  ansible.builtin.import_tasks: app_configs.yml
+  when: arr_reconcile_app_configs | bool

@@ -303,6 +303,18 @@
     daemon_reload: true
   when: moonfin_proxy_caddy_unit.changed or moonfin_proxy_caddy_dropin.changed
 
+- name: Ensure Caddy blocked-ips import file exists
+  ansible.builtin.copy:
+    content: "# Managed by caddy-auth-guard (no active bans)\n"
+    dest: /etc/caddy/blocked-ips.caddy
+    force: false
+    owner: root
+    group: caddy
+    mode: "0644"
+  when: >-
+    not ansible_check_mode
+    or ((moonfin_proxy_caddy_passwd.ansible_facts.getent_passwd | default({})).get('caddy') is not none)
+
 - name: Deploy Caddyfile for Moonfin proxy
   ansible.builtin.template:
     src: Caddyfile.j2
@@ -330,3 +342,67 @@
     enabled: true
     state: started
   when: not ansible_check_mode or moonfin_proxy_caddy_unit_stat.stat.exists
+
+- name: Configure edge auth brute-force guard
+  when: moonfin_proxy_auth_guard_enabled | bool
+  block:
+    - name: Deploy caddy-auth-guard script
+      ansible.builtin.template:
+        src: caddy-auth-guard.py.j2
+        dest: /usr/local/sbin/caddy-auth-guard.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy caddy-auth-guard systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/caddy-auth-guard.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Scan Caddy access logs and ban auth brute-force IPs
+          After=caddy.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 /usr/local/sbin/caddy-auth-guard.py
+      register: moonfin_proxy_auth_guard_service
+
+    - name: Deploy caddy-auth-guard systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/caddy-auth-guard.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run caddy-auth-guard every 2 minutes
+
+          [Timer]
+          OnCalendar=*:0/2
+          AccuracySec=15s
+          Persistent=false
+
+          [Install]
+          WantedBy=timers.target
+      register: moonfin_proxy_auth_guard_timer
+
+    - name: Reload systemd daemon when caddy-auth-guard units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: moonfin_proxy_auth_guard_service.changed or moonfin_proxy_auth_guard_timer.changed
+
+    - name: Check if caddy-auth-guard.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/caddy-auth-guard.timer
+      register: moonfin_proxy_auth_guard_timer_stat
+      check_mode: false
+
+    - name: Enable and start caddy-auth-guard timer
+      ansible.builtin.systemd_service:
+        name: caddy-auth-guard.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or moonfin_proxy_auth_guard_timer_stat.stat.exists

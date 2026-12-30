@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Sync disabled/deleted Jellyfin users -> BookOrbit active status.
+Skips BookOrbit superusers so admin access is never affected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import urllib.request
+
+JELLYFIN_URL = "http://127.0.0.1:{{ jellyfin_port | int }}"
+JELLYFIN_DB = Path("{{ arr_config_dir }}/jellyfin/data/jellyfin.db")
+BOOKORBIT_DB_CONTAINER = "bookorbit-db"
+BOOKORBIT_DB_USER = "{{ bookorbit_db_user }}"
+BOOKORBIT_DB_NAME = "{{ bookorbit_db_name }}"
+USERNAME_MAP = {{ jfago_bookorbit_username_map | to_json }}
+TEMPLATE_USER_PREFIX = {{ jfago_bookorbit_template_user_prefix | to_json }}
+
+
+def psql(sql: str) -> str:
+    proc = subprocess.run(
+        [
+            "podman",
+            "exec",
+            "-i",
+            BOOKORBIT_DB_CONTAINER,
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            BOOKORBIT_DB_USER,
+            "-d",
+            BOOKORBIT_DB_NAME,
+            "-Atc",
+            sql,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql failed ({proc.returncode}): {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def get_jellyfin_users() -> dict[str, bool]:
+    conn = sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT AccessToken FROM ApiKeys WHERE Name='jellyball' LIMIT 1"
+        ).fetchone()
+        if not row:
+            row = conn.execute("SELECT AccessToken FROM ApiKeys LIMIT 1").fetchone()
+        token = row[0] if row else ""
+    finally:
+        conn.close()
+    if not token:
+        raise RuntimeError("No Jellyfin API key found")
+
+    req = urllib.request.Request(
+        f"{JELLYFIN_URL}/Users",
+        headers={"Authorization": f'MediaBrowser Token="{token}"'},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        users = json.loads(resp.read().decode("utf-8"))
+
+    # Reverse map: bookorbit_lower -> enabled bool
+    norm_map = {k.strip().lower(): v.strip().lower() for k, v in USERNAME_MAP.items()}
+    state: dict[str, bool] = {}
+    prefix = (TEMPLATE_USER_PREFIX or "").strip().lower()
+    for u in users:
+        jf_name = (u.get("Name") or "").strip().lower()
+        if prefix and jf_name.startswith(prefix):
+            continue
+        bo_name = norm_map.get(jf_name, jf_name)
+        is_disabled = bool((u.get("Policy") or {}).get("IsDisabled", False))
+        state[bo_name] = not is_disabled
+    return state
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    jf_state = get_jellyfin_users()
+    rows = psql(
+        "SELECT id, username, active FROM users WHERE is_superuser = false ORDER BY id;"
+    )
+    if not rows:
+        print("No non-superuser BookOrbit users found.")
+        return 0
+
+    changed = 0
+    for line in rows.splitlines():
+        uid_str, uname, active_str = line.split("|", 2)
+        uid = int(uid_str)
+        current_active = active_str.lower() == "t"
+        desired_active = jf_state.get(uname.strip().lower(), False)
+        if desired_active == current_active:
+            print(f"OK: {uname} (id={uid}) active={current_active}")
+            continue
+        changed += 1
+        action = "ENABLE" if desired_active else "DISABLE"
+        if args.dry_run:
+            print(f"DRY-RUN {action}: {uname} (id={uid}) {current_active} -> {desired_active}")
+        else:
+            psql(
+                f"UPDATE users SET active = {'true' if desired_active else 'false'}, updated_at = now() WHERE id = {uid};"
+            )
+            print(f"APPLIED {action}: {uname} (id={uid})")
+
+    print(f"Sync complete: {changed} change(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

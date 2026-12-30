@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""Transparent reverse proxy in front of jfa-go that:
+1. Enforces password minimums before invite signup hits jfa-go.
+2. Checks Jellyfin + BookOrbit for duplicate username/email BEFORE forwarding.
+3. Provisions matching BookOrbit user with the exact same password (hashed in memory
+   via bcryptjs inside the bookorbit container — plaintext password is never logged
+   or written to disk) after jfa-go returns 2xx.
+"""
+
+from __future__ import annotations
+
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+LISTEN_HOST = "0.0.0.0"
+LISTEN_PORT = {{ jfago_port | int }}
+UPSTREAM_HOST = "127.0.0.1"
+UPSTREAM_PORT = {{ jfago_internal_port | int }}
+
+JELLYFIN_URL = "http://127.0.0.1:{{ jellyfin_port | int }}"
+JELLYFIN_DB = Path("{{ arr_config_dir }}/jellyfin/data/jellyfin.db")
+BOOKORBIT_CONTAINER = "bookorbit"
+BOOKORBIT_DB_CONTAINER = "bookorbit-db"
+BOOKORBIT_DB_USER = "{{ bookorbit_db_user }}"
+BOOKORBIT_DB_NAME = "{{ bookorbit_db_name }}"
+TEMPLATE_USERNAME = {{ jfago_bookorbit_template_username | to_json }}
+USERNAME_MAP = {{ jfago_bookorbit_username_map | to_json }}
+SKIP_KIDS_MAX_RATING = {{ jfago_bookorbit_skip_kids_max_rating | int }}
+SKIP_LIVETV_ONLY = {{ 'True' if jfago_bookorbit_skip_livetv_only | bool else 'False' }}
+FULL_PERMISSIONS = {{ jfago_bookorbit_full_permissions | to_json }}
+FAMILY_PERMISSIONS = {{ jfago_bookorbit_family_permissions | to_json }}
+
+PW_MIN_LENGTH = {{ jfago_password_min_length | int }}
+PW_REQ_UPPER = {{ 'True' if jfago_password_require_upper | bool else 'False' }}
+PW_REQ_LOWER = {{ 'True' if jfago_password_require_lower | bool else 'False' }}
+PW_REQ_DIGIT = {{ 'True' if jfago_password_require_digit | bool else 'False' }}
+PW_REQ_SPECIAL = {{ 'True' if jfago_password_require_special | bool else 'False' }}
+
+SIGNUP_PATHS = {"/user/invite", "/newUser"}
+PASSWORD_CHANGE_PATHS = {"/my/password"}
+HOP_BY_HOP = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+}
+
+
+def log(msg: str) -> None:
+    print(f"[jfa-bookorbit-bridge] {msg}", flush=True)
+
+
+def sql_lit(val: str) -> str:
+    return "'" + val.replace("'", "''") + "'"
+
+
+def psql(sql: str) -> str:
+    proc = subprocess.run(
+        [
+            "podman",
+            "exec",
+            "-i",
+            BOOKORBIT_DB_CONTAINER,
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            BOOKORBIT_DB_USER,
+            "-d",
+            BOOKORBIT_DB_NAME,
+            "-Atc",
+            sql,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql failed ({proc.returncode}): {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def psql_script(sql: str) -> str:
+    proc = subprocess.run(
+        [
+            "podman",
+            "exec",
+            "-i",
+            BOOKORBIT_DB_CONTAINER,
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            BOOKORBIT_DB_USER,
+            "-d",
+            BOOKORBIT_DB_NAME,
+            "-At",
+        ],
+        input=sql,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql script failed ({proc.returncode}): {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def get_jellyfin_token() -> str:
+    conn = sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT AccessToken FROM ApiKeys WHERE Name='jellyball' LIMIT 1"
+        ).fetchone()
+        if not row:
+            row = conn.execute("SELECT AccessToken FROM ApiKeys LIMIT 1").fetchone()
+        return row[0] if row else ""
+    finally:
+        conn.close()
+
+
+def jellyfin_username_exists(username: str) -> bool:
+    token = get_jellyfin_token()
+    if not token:
+        log("WARNING: No Jellyfin API key found for duplicate username check")
+        return False
+    req = urllib.request.Request(
+        f"{JELLYFIN_URL}/Users",
+        headers={"Authorization": f'MediaBrowser Token="{token}"'},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        users = json.loads(resp.read().decode("utf-8"))
+    target = username.strip().lower()
+    return any((u.get("Name") or "").strip().lower() == target for u in users)
+
+
+def bookorbit_user_exists(username: str, email: str) -> tuple[bool, bool]:
+    u_lit = sql_lit(username.strip().lower())
+    u_hit = psql(f"SELECT 1 FROM users WHERE lower(username) = {u_lit} LIMIT 1;") == "1"
+    e_hit = False
+    if email.strip():
+        e_lit = sql_lit(email.strip().lower())
+        e_hit = (
+            psql(
+                f"SELECT 1 FROM users WHERE email IS NOT NULL AND lower(email) = {e_lit} LIMIT 1;"
+            )
+            == "1"
+        )
+    return u_hit, e_hit
+
+
+def validate_password(password: str) -> str | None:
+    missing = []
+    if len(password) < PW_MIN_LENGTH:
+        missing.append(f"at least {PW_MIN_LENGTH} characters")
+    if PW_REQ_UPPER and not re.search(r"[A-Z]", password):
+        missing.append("an uppercase letter")
+    if PW_REQ_LOWER and not re.search(r"[a-z]", password):
+        missing.append("a lowercase letter")
+    if PW_REQ_DIGIT and not re.search(r"\d", password):
+        missing.append("a number")
+    if PW_REQ_SPECIAL and not re.search(r"[^A-Za-z0-9]", password):
+        missing.append("a special character")
+    if missing:
+        return "Password must include " + ", ".join(missing) + "."
+    return None
+
+
+def hash_password_bcrypt(password: str) -> str:
+    js = (
+        "const bcrypt = require('bcryptjs');"
+        "let buf = '';"
+        "process.stdin.setEncoding('utf8');"
+        "process.stdin.on('data', d => buf += d);"
+        "process.stdin.on('end', () => {"
+        "  process.stdout.write(bcrypt.hashSync(buf, 12));"
+        "});"
+    )
+    proc = subprocess.run(
+        ["podman", "exec", "-i", BOOKORBIT_CONTAINER, "node", "-e", js],
+        input=password,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip().startswith("$2"):
+        raise RuntimeError(f"bcrypt hash failed ({proc.returncode})")
+    return proc.stdout.strip()
+
+
+def get_jellyfin_user_policy(username: str) -> dict | None:
+    token = get_jellyfin_token()
+    if not token:
+        log("WARNING: No Jellyfin API key found for policy lookup")
+        return None
+    req = urllib.request.Request(
+        f"{JELLYFIN_URL}/Users",
+        headers={"Authorization": f'MediaBrowser Token="{token}"'},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        users = json.loads(resp.read().decode("utf-8"))
+    target = username.strip().lower()
+    for u in users:
+        if (u.get("Name") or "").strip().lower() == target:
+            return u.get("Policy") or {}
+    return None
+
+
+def resolve_bookorbit_permissions(policy: dict | None) -> tuple[bool, list[str], str]:
+    if policy is not None:
+        no_folders = (
+            not policy.get("EnableAllFolders", True)
+            and len(policy.get("EnabledFolders") or []) == 0
+        )
+        if SKIP_LIVETV_ONLY and no_folders and policy.get("EnableLiveTvAccess", False):
+            return False, [], "livetv-only"
+        max_rating = policy.get("MaxParentalRating")
+        if max_rating is not None and int(max_rating) <= SKIP_KIDS_MAX_RATING:
+            return False, [], f"kids(rating<={max_rating})"
+        if no_folders and not policy.get("EnableLiveTvAccess", False):
+            return True, list(FULL_PERMISSIONS), "books-only"
+        if max_rating is not None and int(max_rating) <= 14:
+            return True, list(FAMILY_PERMISSIONS), f"family(rating<={max_rating})"
+    return True, list(FULL_PERMISSIONS), "full"
+
+
+def provision_bookorbit_user(username: str, email: str, password: str) -> None:
+    uname = username.strip()
+    em = email.strip()
+    u_exists, e_exists = bookorbit_user_exists(uname, em)
+    if u_exists or e_exists:
+        log(f"BookOrbit user/email already exists for {uname!r}; skipping create.")
+        return
+
+    policy: dict | None = None
+    try:
+        policy = get_jellyfin_user_policy(uname)
+    except Exception as exc:
+        log(f"WARNING: Jellyfin policy lookup failed for {uname!r}: {exc}")
+
+    should_create, perms, tier = resolve_bookorbit_permissions(policy)
+    if not should_create:
+        log(f"Skipping BookOrbit provisioning for {uname!r} (tier={tier})")
+        return
+
+    pw_hash = hash_password_bcrypt(password)
+    email_sql = sql_lit(em) if em else "NULL"
+    tmpl_clause = (
+        f"(SELECT id FROM users WHERE lower(username) = {sql_lit(TEMPLATE_USERNAME.lower())} LIMIT 1)"
+        if TEMPLATE_USERNAME
+        else "NULL"
+    )
+
+    if perms:
+        values_sql = ", ".join(f"({sql_lit(p)})" for p in perms)
+        ins_perms_sql = f"""
+ins_perms AS (
+  INSERT INTO user_permissions (user_id, permission_name)
+  SELECT new_u.id, v.permission_name
+  FROM new_u, (VALUES {values_sql}) AS v(permission_name)
+  ON CONFLICT DO NOTHING
+),"""
+    else:
+        ins_perms_sql = """
+ins_perms AS (
+  INSERT INTO user_permissions (user_id, permission_name)
+  SELECT new_u.id, up.permission_name
+  FROM new_u, tmpl, user_permissions up
+  WHERE tmpl.id IS NOT NULL AND up.user_id = tmpl.id
+  ON CONFLICT DO NOTHING
+),"""
+
+    sql = f"""
+BEGIN;
+WITH new_u AS (
+  INSERT INTO users (username, name, email, password_hash, active, is_superuser, is_default_password, provisioning_method)
+  VALUES ({sql_lit(uname)}, {sql_lit(uname)}, {email_sql}, {sql_lit(pw_hash)}, true, false, false, 'local')
+  RETURNING id
+),
+tmpl AS (
+  SELECT {tmpl_clause} AS id
+),{ins_perms_sql}
+ins_libs AS (
+  INSERT INTO user_library_access (user_id, library_id, access_level)
+  SELECT new_u.id, ula.library_id, ula.access_level
+  FROM new_u, tmpl, user_library_access ula
+  WHERE tmpl.id IS NOT NULL AND ula.user_id = tmpl.id
+  ON CONFLICT DO NOTHING
+),
+ins_libs_fallback AS (
+  INSERT INTO user_library_access (user_id, library_id, access_level)
+  SELECT new_u.id, 1, 'viewer'
+  FROM new_u
+  WHERE NOT EXISTS (
+    SELECT 1 FROM tmpl, user_library_access ula
+    WHERE tmpl.id IS NOT NULL AND ula.user_id = tmpl.id
+  )
+  ON CONFLICT DO NOTHING
+)
+SELECT id FROM new_u;
+COMMIT;
+"""
+    out = psql_script(sql)
+    log(
+        f"Provisioned BookOrbit user {uname!r} "
+        f"(id={out.splitlines()[0] if out else '?'}, tier={tier}, perms={len(perms)})"
+    )
+
+
+def get_my_username(req_headers) -> str | None:
+    fwd = {}
+    for name in ("Authorization", "Cookie"):
+        val = req_headers.get(name)
+        if val:
+            fwd[name] = val
+    conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=10)
+    try:
+        conn.request("GET", "/my/details", headers=fwd)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, dict):
+            uname = str(data.get("username") or "").strip()
+            return uname or None
+        return None
+    except Exception as exc:
+        log(f"WARNING: /my/details lookup failed: {exc}")
+        return None
+    finally:
+        conn.close()
+
+
+def map_bookorbit_username(jf_username: str) -> str:
+    norm_map = {str(k).strip().lower(): str(v).strip() for k, v in (USERNAME_MAP or {}).items()}
+    key = jf_username.strip().lower()
+    return norm_map.get(key, jf_username.strip())
+
+
+def update_bookorbit_password(jf_username: str, new_password: str) -> None:
+    bo_username = map_bookorbit_username(jf_username)
+    u_lit = sql_lit(bo_username.lower())
+    existing = psql(
+        f"SELECT id FROM users WHERE lower(username) = {u_lit} AND is_superuser = false LIMIT 1;"
+    )
+    if not existing:
+        log(f"No non-superuser BookOrbit user for {bo_username!r}; skipping password update.")
+        return
+
+    pw_hash = hash_password_bcrypt(new_password)
+    sql = f"""
+BEGIN;
+UPDATE users
+SET password_hash = {sql_lit(pw_hash)}, is_default_password = false
+WHERE lower(username) = {u_lit}
+  AND is_superuser = false
+RETURNING id;
+COMMIT;
+"""
+    out = psql_script(sql)
+    uid = out.splitlines()[0] if out else existing
+    log(f"Updated BookOrbit password for {bo_username!r} (id={uid})")
+
+
+def _response_indicates_ok(resp_body: bytes) -> bool:
+    if not resp_body:
+        return True
+    try:
+        rj = json.loads(resp_body.decode("utf-8"))
+        if isinstance(rj, dict):
+            if rj.get("response") is False or rj.get("user") is False:
+                return False
+            if rj and all(isinstance(v, bool) for v in rj.values()) and not all(rj.values()):
+                return False
+    except Exception:
+        pass
+    return True
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args) -> None:
+        return
+
+    def _send_json_error(self, code: int, message: str) -> None:
+        payload = json.dumps(
+            {"error": message, "response": False, "user": False}
+        ).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _handle(self) -> None:
+        content_len = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(content_len) if content_len > 0 else b""
+        parsed = urllib.parse.urlsplit(self.path)
+        norm_path = parsed.path.rstrip("/") or "/"
+
+        signup_creds: tuple[str, str, str] | None = None
+        pw_change: tuple[str, str] | None = None
+        if self.command == "POST" and norm_path in SIGNUP_PATHS:
+            ctype = self.headers.get("Content-Type", "")
+            if "json" in ctype.lower() and body:
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = None
+                if isinstance(data, dict):
+                    username = str(data.get("username") or "").strip()
+                    email = str(data.get("email") or "").strip()
+                    password = str(data.get("password") or "")
+                    if username and password:
+                        pw_err = validate_password(password)
+                        if pw_err:
+                            log(f"Rejected weak password for signup {username!r}")
+                            self._send_json_error(400, pw_err)
+                            return
+
+                        try:
+                            if jellyfin_username_exists(username):
+                                log(f"Rejected duplicate Jellyfin username {username!r}")
+                                self._send_json_error(400, "Username is already in use.")
+                                return
+                        except Exception as exc:
+                            log(f"WARNING: Jellyfin duplicate check failed: {exc}")
+
+                        try:
+                            u_exists, e_exists = bookorbit_user_exists(username, email)
+                            if u_exists:
+                                log(f"Rejected duplicate BookOrbit username {username!r}")
+                                self._send_json_error(400, "Username is already in use.")
+                                return
+                            if e_exists:
+                                log(f"Rejected duplicate BookOrbit email for {username!r}")
+                                self._send_json_error(400, "Email address is already in use.")
+                                return
+                        except Exception as exc:
+                            log(f"WARNING: BookOrbit duplicate check failed: {exc}")
+
+                        signup_creds = (username, email, password)
+        elif self.command == "POST" and norm_path in PASSWORD_CHANGE_PATHS:
+            ctype = self.headers.get("Content-Type", "")
+            if "json" in ctype.lower() and body:
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = None
+                if isinstance(data, dict):
+                    new_pw = str(data.get("new") or "")
+                    if new_pw:
+                        pw_err = validate_password(new_pw)
+                        if pw_err:
+                            log("Rejected weak password on /my/password")
+                            self._send_json_error(400, pw_err)
+                            return
+                        pw_change_user = get_my_username(self.headers)
+                        if pw_change_user:
+                            pw_change = (pw_change_user, new_pw)
+
+        # Forward to jfa-go upstream
+        fwd_headers = {}
+        for k, v in self.headers.items():
+            if k.lower() not in HOP_BY_HOP and k.lower() != "host":
+                fwd_headers[k] = v
+        if "Host" in self.headers:
+            fwd_headers["Host"] = self.headers["Host"]
+        client_ip = self.client_address[0]
+        existing_xff = self.headers.get("X-Forwarded-For")
+        fwd_headers["X-Forwarded-For"] = (
+            f"{existing_xff}, {client_ip}" if existing_xff else client_ip
+        )
+        if body:
+            fwd_headers["Content-Length"] = str(len(body))
+
+        conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=30)
+        try:
+            conn.request(self.command, self.path, body=body or None, headers=fwd_headers)
+            resp = conn.getresponse()
+            resp_body = resp.read()
+            status = resp.status
+            resp_headers = resp.getheaders()
+        except Exception as exc:
+            log(f"Upstream error on {self.command} {parsed.path}: {exc}")
+            self._send_json_error(502, "Invite service unavailable.")
+            return
+        finally:
+            conn.close()
+
+        # Provision BookOrbit user if jfa-go accepted signup
+        if signup_creds and 200 <= status < 300:
+            uname, em, pw = signup_creds
+            if _response_indicates_ok(resp_body):
+                try:
+                    provision_bookorbit_user(uname, em, pw)
+                except Exception as exc:
+                    log(f"ERROR provisioning BookOrbit user {uname!r}: {exc}")
+
+        # Sync BookOrbit password if jfa-go accepted /my/password change
+        if pw_change and 200 <= status < 300:
+            uname, new_pw = pw_change
+            if _response_indicates_ok(resp_body):
+                try:
+                    update_bookorbit_password(uname, new_pw)
+                except Exception as exc:
+                    log(f"ERROR updating BookOrbit password for {uname!r}: {exc}")
+
+        self.send_response(status)
+        for k, v in resp_headers:
+            if k.lower() not in HOP_BY_HOP:
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(resp_body)))
+        self.end_headers()
+        if self.command != "HEAD" and resp_body:
+            self.wfile.write(resp_body)
+
+    do_GET = _handle
+    do_POST = _handle
+    do_PUT = _handle
+    do_PATCH = _handle
+    do_DELETE = _handle
+    do_HEAD = _handle
+    do_OPTIONS = _handle
+
+
+def main() -> int:
+    server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), BridgeHandler)
+    log(
+        f"Listening on {LISTEN_HOST}:{LISTEN_PORT} -> {UPSTREAM_HOST}:{UPSTREAM_PORT} "
+        f"(pw_min={PW_MIN_LENGTH}, template={TEMPLATE_USERNAME or 'none'})"
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

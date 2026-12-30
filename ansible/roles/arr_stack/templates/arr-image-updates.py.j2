@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Notify-only checker for upstream Podman container image updates (Discord)."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+WEBHOOK_FILE = Path("{{ arr_config_dir }}/.disk-alert-webhook")
+STATE_FILE = Path("/var/lib/arr-image-updates/notified.json")
+USER_AGENT = "homelab-image-updates/1.0"
+ACCEPT_MANIFESTS = ", ".join([
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+])
+
+
+def split_image_ref(image: str) -> tuple[str, str, str] | None:
+    ref = image.strip()
+    if "@" in ref:
+        return None
+    parts = ref.split("/")
+    if len(parts) == 1:
+        registry = "registry-1.docker.io"
+        repo_tag = f"library/{parts[0]}"
+    elif parts[0] == "localhost":
+        return None
+    elif "." in parts[0] or ":" in parts[0]:
+        registry = parts[0]
+        repo_tag = "/".join(parts[1:])
+    else:
+        registry = "registry-1.docker.io"
+        repo_tag = ref
+    if registry == "docker.io":
+        registry = "registry-1.docker.io"
+    if ":" in repo_tag.split("/")[-1]:
+        repo, tag = repo_tag.rsplit(":", 1)
+    else:
+        repo, tag = repo_tag, "latest"
+    return registry, repo, tag
+
+
+def fetch_bearer_token(www_auth: str) -> str | None:
+    if not www_auth.lower().startswith("bearer "):
+        return None
+    params = dict(re.findall(r'(\w+)="([^"]*)"', www_auth))
+    realm = params.get("realm")
+    if not realm:
+        return None
+    query = {}
+    if params.get("service"):
+        query["service"] = params["service"]
+    if params.get("scope"):
+        query["scope"] = params["scope"]
+    token_url = f"{realm}?{urllib.parse.urlencode(query)}" if query else realm
+    req = urllib.request.Request(token_url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data.get("token") or data.get("access_token")
+
+
+def fetch_remote_digest(registry: str, repo: str, tag: str) -> str | None:
+    url = f"https://{registry}/v2/{repo}/manifests/{tag}"
+    headers = {"Accept": ACCEPT_MANIFESTS, "User-Agent": USER_AGENT}
+    req = urllib.request.Request(url, method="HEAD", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.headers.get("Docker-Content-Digest")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+        token = fetch_bearer_token(exc.headers.get("WWW-Authenticate", ""))
+        if not token:
+            return None
+        headers["Authorization"] = f"Bearer {token}"
+        req2 = urllib.request.Request(url, method="HEAD", headers=headers)
+        with urllib.request.urlopen(req2, timeout=15) as resp:
+            return resp.headers.get("Docker-Content-Digest")
+
+
+def get_running_containers() -> list[dict]:
+    out = subprocess.check_output(["podman", "ps", "--format", "json"], text=True, timeout=20)
+    return json.loads(out) if out.strip() else []
+
+
+def get_local_digests(container_id: str) -> set[str]:
+    out = subprocess.check_output(
+        ["podman", "inspect", container_id, "--format", {% raw %}'{{json .ImageDigest}} {{json .ImageName}}'{% endraw %}],
+        text=True,
+        timeout=15,
+    )
+    img_id = subprocess.check_output(
+        ["podman", "inspect", container_id, "--format", {% raw %}'{{.Image}}'{% endraw %}],
+        text=True,
+        timeout=15,
+    ).strip()
+    digests = set()
+    if img_id:
+        rd = subprocess.check_output(
+            ["podman", "image", "inspect", img_id, "--format", {% raw %}'{{json .RepoDigests}}'{% endraw %}],
+            text=True,
+            timeout=15,
+        ).strip()
+        for item in json.loads(rd) or []:
+            if "@" in item:
+                digests.add(item.split("@", 1)[1])
+    for tok in out.split():
+        cleaned = tok.strip('"')
+        if cleaned.startswith("sha256:"):
+            digests.add(cleaned)
+    return digests
+
+
+def send_discord(updates: list[tuple[str, str, str]], is_test: bool = False) -> None:
+    if not WEBHOOK_FILE.exists():
+        print(f"Missing {WEBHOOK_FILE}; skipping send.")
+        return
+    url = WEBHOOK_FILE.read_text(encoding="utf-8").strip()
+    if not url:
+        return
+    lines = [
+        f"• **{name}** (`{image}`) — `{digest[:19]}...`"
+        for name, image, digest in updates
+    ]
+    title = "📦 Container Image Updates Available"
+    if is_test:
+        title = f"[TEST] {title}"
+    payload = {
+        "embeds": [
+            {
+                "title": title,
+                "description": "\n".join(lines)[:3900],
+                "color": 0x3498DB,
+                "footer": {"text": "Notify-only — no containers were restarted"},
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        ]
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        print(f"Sent image update notice to Discord (HTTP {resp.status}).")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--test", action="store_true")
+    args = ap.parse_args()
+
+    state: dict[str, str] = {}
+    if STATE_FILE.exists():
+        try:
+            state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    all_updates: list[tuple[str, str, str]] = []
+    new_updates: list[tuple[str, str, str]] = []
+
+    for c in get_running_containers():
+        names = c.get("Names") or []
+        name = names[0] if isinstance(names, list) and names else str(names)
+        image = c.get("Image") or ""
+        cid = c.get("Id") or ""
+        parsed = split_image_ref(image)
+        if not parsed:
+            continue
+        registry, repo, tag = parsed
+        try:
+            remote_digest = fetch_remote_digest(registry, repo, tag)
+            if not remote_digest:
+                continue
+            local_digests = get_local_digests(cid)
+        except Exception as exc:
+            print(f"WARN {name} ({image}): {exc}")
+            continue
+        if remote_digest not in local_digests:
+            all_updates.append((name, image, remote_digest))
+            if args.test or state.get(name) != remote_digest:
+                new_updates.append((name, image, remote_digest))
+        else:
+            state.pop(name, None)
+
+    print(f"Checked running containers: {len(all_updates)} update(s) available, {len(new_updates)} new.")
+    for name, image, digest in all_updates:
+        marker = "NEW" if any(n == name for n, _, _ in new_updates) else "seen"
+        print(f"  [{marker}] {name}: {image} -> {digest[:19]}")
+
+    if args.dry_run or not new_updates:
+        return 0
+
+    send_discord(new_updates, is_test=args.test)
+    if not args.test:
+        for name, _, digest in new_updates:
+            state[name] = digest
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

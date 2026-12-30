@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Send a daily midnight Tracearr stream summary embed to a Discord webhook."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date, datetime, time, timedelta, timezone
+import ipaddress
+import json
+from pathlib import Path
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+WEBHOOK_FILE = Path("{{ arr_config_dir }}/.stream-report-webhook")
+REPORT_TZ = {{ arr_stream_report_timezone | to_json }}
+TRACEARR_CONTAINER = "tracearr"
+USER_AGENT = "homelab-stream-report/1.0"
+COLOR_INFO = 0x5865F2
+
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def format_decimal_bytes(num_bytes: float) -> str:
+    value = max(0.0, float(num_bytes))
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if value < 1000.0 or unit == "PB":
+            if unit in ("B", "KB"):
+                return f"{int(round(value))} {unit}"
+            return f"{value:.2f} {unit}"
+        value /= 1000.0
+    return f"{int(round(num_bytes))} B"
+
+
+def get_tz() -> timezone | ZoneInfo:
+    try:
+        return ZoneInfo(REPORT_TZ)
+    except ZoneInfoNotFoundError:
+        return timezone.utc
+
+
+def is_local_ip(ip_str: str, geo_country: str) -> bool:
+    if (geo_country or "").strip().lower() == "local network":
+        return True
+    s = (ip_str or "").strip()
+    if not s:
+        return False
+    try:
+        addr = ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    if addr.is_private or addr.is_loopback or addr.is_link_local:
+        return True
+    if isinstance(addr, ipaddress.IPv4Address) and addr in CGNAT_NET:
+        return True
+    return False
+
+
+def query_sessions(start_utc: datetime, end_utc: datetime) -> list[tuple[str, str, str, str, float, float]]:
+    start_iso = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    wall_ms_expr = (
+        f"GREATEST(0, EXTRACT(EPOCH FROM (LEAST(COALESCE(stopped_at, now()), TIMESTAMPTZ '{end_iso}') "
+        f"- GREATEST(started_at, TIMESTAMPTZ '{start_iso}'))) * 1000.0)"
+    )
+    sql = (
+        "SELECT "
+        "COALESCE(media_type, 'unknown'), "
+        "COALESCE(server_user_id::text, ''), "
+        "COALESCE(ip_address, ''), "
+        "COALESCE(geo_country, ''), "
+        "COALESCE(bitrate, 0), "
+        "CASE "
+        # Live TV HLS players often report stalled ticks/paused state during continuous playback.
+        f"WHEN LOWER(COALESCE(media_type, '')) = 'live' THEN {wall_ms_expr} "
+        f"WHEN duration_ms IS NOT NULL AND duration_ms > 0 THEN LEAST(duration_ms::double precision, {wall_ms_expr}) "
+        f"ELSE GREATEST(0, {wall_ms_expr} - COALESCE(paused_duration_ms, 0)) "
+        "END "
+        "FROM sessions "
+        f"WHERE started_at < TIMESTAMPTZ '{end_iso}' "
+        f"AND COALESCE(stopped_at, now()) > TIMESTAMPTZ '{start_iso}';"
+    )
+    proc = subprocess.run(
+        [
+            "podman",
+            "exec",
+            TRACEARR_CONTAINER,
+            "su",
+            "-",
+            "postgres",
+            "-c",
+            f'psql -At -F "|" -d tracearr -v ON_ERROR_STOP=1 -c "{sql}"',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql failed ({proc.returncode}): {proc.stderr.strip()}")
+
+    rows: list[tuple[str, str, str, str, float, float]] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("|")
+        if len(parts) < 6:
+            continue
+        media_type, user_id, ip_addr, geo_country, bitrate_s, dur_s = parts[:6]
+        try:
+            bitrate_kbps = float(bitrate_s or 0)
+            dur_ms = max(0.0, float(dur_s or 0))
+        except ValueError:
+            continue
+        rows.append((media_type, user_id, ip_addr, geo_country, bitrate_kbps, dur_ms))
+    return rows
+
+
+def build_payload(report_day: date, is_test: bool = False) -> dict:
+    local_tz = get_tz()
+    now_utc = datetime.now(timezone.utc)
+    now_local = now_utc.astimezone(local_tz)
+
+    start_local = datetime.combine(report_day, time.min, tzinfo=local_tz)
+    end_local = datetime.combine(report_day + timedelta(days=1), time.min, tzinfo=local_tz)
+    rows = query_sessions(start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc))
+
+    total_ms = 0.0
+    vod_ms = 0.0
+    live_ms = 0.0
+    vod_count = 0
+    live_count = 0
+    remote_bytes = 0.0
+    local_bytes = 0.0
+    users: set[str] = set()
+
+    for media_type, user_id, ip_addr, geo_country, bitrate_kbps, dur_ms in rows:
+        total_ms += dur_ms
+        if (media_type or "").strip().lower() == "live":
+            live_ms += dur_ms
+            live_count += 1
+        else:
+            vod_ms += dur_ms
+            vod_count += 1
+        if user_id:
+            users.add(user_id)
+        # Tracearr stores bitrate in kbps: (dur_ms / 1000) * (bitrate_kbps * 1000 / 8) = dur_ms * bitrate_kbps / 8
+        est_bytes = dur_ms * max(0.0, bitrate_kbps) / 8.0
+        if is_local_ip(ip_addr, geo_country):
+            local_bytes += est_bytes
+        else:
+            remote_bytes += est_bytes
+
+    total_streams = vod_count + live_count
+    total_hours = total_ms / 3_600_000.0
+    vod_hours = vod_ms / 3_600_000.0
+    live_hours = live_ms / 3_600_000.0
+    total_bytes = remote_bytes + local_bytes
+
+    title = f"📺 Daily Stream Summary — {report_day.isoformat()}"
+    if is_test:
+        title = f"[TEST] {title}"
+
+    if total_streams == 0:
+        playtime_val = "**0.00 hrs** (no streams played)"
+    else:
+        user_label = "user" if len(users) == 1 else "users"
+        stream_label = "stream" if total_streams == 1 else "streams"
+        playtime_val = (
+            f"**{total_hours:.2f} hrs** ({total_streams} {stream_label} · {len(users)} {user_label})\n"
+            f"VOD: {vod_hours:.2f} hrs ({vod_count}) · Live TV: {live_hours:.2f} hrs ({live_count})"
+        )
+
+    bw_val = (
+        f"**{format_decimal_bytes(total_bytes)}** "
+        f"(Remote: {format_decimal_bytes(remote_bytes)} · Local: {format_decimal_bytes(local_bytes)})"
+    )
+
+    embed = {
+        "title": title,
+        "color": COLOR_INFO,
+        "fields": [
+            {"name": "⏱️ Total Playtime", "value": playtime_val, "inline": False},
+            {"name": "📡 Est. Stream Bandwidth", "value": bw_val, "inline": False},
+        ],
+        "timestamp": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "footer": {
+            "text": f"Tracearr daily report · Local: {now_local.strftime('%Y-%m-%d %H:%M %Z')}"
+        },
+    }
+    return {"embeds": [embed]}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--test", action="store_true")
+    parser.add_argument("--date", help="Report date YYYY-MM-DD (defaults to yesterday)")
+    args = parser.parse_args()
+
+    local_tz = get_tz()
+    if args.date:
+        report_day = date.fromisoformat(args.date)
+    else:
+        report_day = datetime.now(local_tz).date() - timedelta(days=1)
+
+    payload = build_payload(report_day, is_test=args.test)
+    if args.dry_run:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    if not WEBHOOK_FILE.exists():
+        print(f"Missing {WEBHOOK_FILE}; skipping send.")
+        return 0
+    url = WEBHOOK_FILE.read_text(encoding="utf-8").strip()
+    if not url:
+        print(f"Empty {WEBHOOK_FILE}; skipping send.")
+        return 0
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            print(f"Sent daily stream summary to Discord (HTTP {resp.status}).")
+            return 0
+    except urllib.error.HTTPError as exc:
+        print(f"Discord webhook returned HTTP {exc.code}: {exc.reason}", file=sys.stderr)
+        return 1
+    except urllib.error.URLError as exc:
+        print(f"Discord webhook request failed: {exc.reason}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

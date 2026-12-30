@@ -429,6 +429,26 @@ services:
     networks:
       - media-network
 
+  # 19. Jellyfin Invites & Self-Service Password Resets (jfa-go)
+  jfa-go:
+    image: {{ jfago_image }}
+    container_name: jfa-go
+    user: "{{ arr_puid }}:{{ arr_pgid }}"
+    environment:
+      - TZ={{ arr_tz }}
+    volumes:
+      - {{ arr_config_dir }}/jfa-go:/data
+      - {{ arr_config_dir }}/jellyfin:/jf:ro
+    ports:
+{% if jfago_bookorbit_bridge_enabled | bool %}
+      - "127.0.0.1:{{ jfago_internal_port }}:8056"
+{% else %}
+      - "{{ jfago_port }}:8056"
+{% endif %}
+    restart: unless-stopped
+    networks:
+      - media-network
+
 networks:
   media-network:
     name: media-network

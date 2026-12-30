@@ -96,6 +96,11 @@
         reverse_proxy {{ media_host }}:11011
     }
 
+    @invites host invites.{{ caddy_domain }}
+    handle @invites {
+        reverse_proxy {{ media_host }}:8056
+    }
+
 {% endif %}
 {% if photos_host | length > 0 %}
     # Photos & Video Backup (Immich)
@@ -236,6 +241,13 @@ cleanuparr.{{ caddy_domain }} {
     tls internal
 {% endif %}
     reverse_proxy {{ media_host }}:11011
+}
+
+invites.{{ caddy_domain }} {
+{% if caddy_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy {{ media_host }}:8056
 }
 
 {% endif %}

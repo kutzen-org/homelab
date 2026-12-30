@@ -1,0 +1,247 @@
+---
+- name: Reconcile declarative non-secret app configurations
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import configparser, json, pathlib, sys
+        import xml.etree.ElementTree as ET
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+
+        cfg_root = pathlib.Path(sys.argv[1])
+        spec = json.loads(sys.argv[2])
+        check_mode = spec.get("check_mode", False)
+        changed = []
+
+        def fmt_xml_val(v):
+            if isinstance(v, bool):
+                return "true" if v else "false"
+            return str(v)
+
+        def set_xml_child(parent, tag, val):
+            el = parent.find(tag)
+            if el is None:
+                el = ET.SubElement(parent, tag)
+            if isinstance(val, list):
+                new_items = [str(x) for x in val]
+                old_items = [c.text or "" for c in el.findall("string")]
+                if old_items == new_items:
+                    return False
+                for c in list(el):
+                    el.remove(c)
+                for item in new_items:
+                    s = ET.SubElement(el, "string")
+                    s.text = item
+                return True
+            else:
+                new_text = fmt_xml_val(val)
+                if (el.text or "") == new_text:
+                    return False
+                el.text = new_text
+                return True
+
+        def patch_xml(path, updates):
+            if not path.exists() or not updates:
+                return
+            tree = ET.parse(path)
+            root = tree.getroot()
+            dirty = False
+            for k, v in updates.items():
+                if isinstance(v, dict):
+                    sub = root.find(k)
+                    if sub is None:
+                        sub = ET.SubElement(root, k)
+                        dirty = True
+                    for sk, sv in v.items():
+                        if set_xml_child(sub, sk, sv):
+                            dirty = True
+                else:
+                    if set_xml_child(root, k, v):
+                        dirty = True
+            if dirty:
+                changed.append(str(path))
+                if not check_mode:
+                    ET.indent(tree, space="  ")
+                    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+        # Jellyfin XMLs
+        patch_xml(cfg_root / "jellyfin/config/encoding.xml", spec.get("jellyfin_encoding") or {})
+        jf_net = {}
+        if spec.get("jellyfin_local_subnets"):
+            jf_net["LocalNetworkSubnets"] = spec["jellyfin_local_subnets"]
+        if spec.get("jellyfin_known_proxies"):
+            jf_net["KnownProxies"] = spec["jellyfin_known_proxies"]
+        patch_xml(cfg_root / "jellyfin/config/network.xml", jf_net)
+        jf_sys = {}
+        if spec.get("jellyfin_remote_bitrate_limit") is not None:
+            jf_sys["RemoteClientBitrateLimit"] = int(spec["jellyfin_remote_bitrate_limit"])
+        if spec.get("jellyfin_trickplay"):
+            jf_sys["TrickplayOptions"] = spec["jellyfin_trickplay"]
+        patch_xml(cfg_root / "jellyfin/config/system.xml", jf_sys)
+
+        # Bazarr config.yaml
+        bz_path = cfg_root / "bazarr/config/config.yaml"
+        if bz_path.exists() and yaml is not None:
+            bz = yaml.safe_load(bz_path.read_text(encoding="utf-8")) or {}
+            dirty = False
+            gen = bz.setdefault("general", {})
+            sub = bz.setdefault("subsync", {})
+            for k, v in (spec.get("bazarr_general") or {}).items():
+                if k == "use_subsync":
+                    if sub.get("use_subsync") != v:
+                        sub["use_subsync"] = v
+                        dirty = True
+                elif k == "subsync_threshold":
+                    if sub.get("subsync_threshold") != v:
+                        sub["subsync_threshold"] = v
+                        dirty = True
+                elif k == "subsync_movie_threshold":
+                    if sub.get("subsync_movie_threshold") != v:
+                        sub["subsync_movie_threshold"] = v
+                        dirty = True
+                else:
+                    if gen.get(k) != v:
+                        gen[k] = v
+                        dirty = True
+            if spec.get("bazarr_allowed_hosts"):
+                if gen.get("allowed_hosts") != spec["bazarr_allowed_hosts"]:
+                    gen["allowed_hosts"] = spec["bazarr_allowed_hosts"]
+                    dirty = True
+            if dirty:
+                changed.append(str(bz_path))
+                if not check_mode:
+                    bz_path.write_text(yaml.safe_dump(bz, sort_keys=False), encoding="utf-8")
+
+        # Seerr settings.json
+        seerr_path = cfg_root / "seerr/settings.json"
+        if seerr_path.exists():
+            sr = json.loads(seerr_path.read_text(encoding="utf-8"))
+            main = sr.setdefault("main", {})
+            dirty = False
+            for k, v in (spec.get("seerr_main") or {}).items():
+                if main.get(k) != v:
+                    main[k] = v
+                    dirty = True
+            if dirty:
+                changed.append(str(seerr_path))
+                if not check_mode:
+                    seerr_path.write_text(json.dumps(sr, indent=2) + "\n", encoding="utf-8")
+
+        # qBittorrent.conf ([BitTorrent] keys, preserving literal backslashes)
+        qb_path = cfg_root / "qbittorrent/qBittorrent/qBittorrent.conf"
+        if qb_path.exists() and spec.get("qbit_bt"):
+            lines = qb_path.read_text(encoding="utf-8").splitlines(keepends=True)
+            out = []
+            in_bt = False
+            seen = set()
+            dirty = False
+            want = {k: ("true" if isinstance(v, bool) and v else ("false" if isinstance(v, bool) else str(v))) for k, v in spec["qbit_bt"].items()}
+            for line in lines:
+                stripped = line.strip()
+                if stripped.startswith("[") and stripped.endswith("]"):
+                    if in_bt:
+                        for wk, wv in want.items():
+                            if wk not in seen:
+                                out.append(f"{wk}={wv}\n")
+                                dirty = True
+                    in_bt = (stripped == "[BitTorrent]")
+                    out.append(line)
+                    continue
+                if in_bt and "=" in line and not stripped.startswith("#"):
+                    k, old_v = line.rstrip("\r\n").split("=", 1)
+                    if k in want:
+                        seen.add(k)
+                        if old_v != want[k]:
+                            out.append(f"{k}={want[k]}\n")
+                            dirty = True
+                        else:
+                            out.append(line)
+                        continue
+                out.append(line)
+            if in_bt:
+                for wk, wv in want.items():
+                    if wk not in seen:
+                        out.append(f"{wk}={wv}\n")
+                        dirty = True
+            if dirty:
+                changed.append(str(qb_path))
+                if not check_mode:
+                    qb_path.write_text("".join(out), encoding="utf-8")
+
+        # jfa-go config.ini (preserve comments and formatting via line edit)
+        jfago_path = cfg_root / "jfa-go/config.ini"
+        if jfago_path.exists():
+            lines = jfago_path.read_text(encoding="utf-8").splitlines(keepends=True)
+            ini_want = {}
+            if spec.get("jfago_public_url"):
+                ini_want[("ui", "jfa_url")] = str(spec["jfago_public_url"])
+            if spec.get("jfago_jellyfin_public_url"):
+                ini_want[("jellyfin", "public_server")] = str(spec["jfago_jellyfin_public_url"])
+            ini_want[("captcha", "enabled")] = "true" if spec.get("jfago_captcha_enabled") else "false"
+            pw = spec.get("jfago_pw") or {}
+            ini_want[("password_validation", "min_length")] = str(int(pw.get("min_length", 10)))
+            ini_want[("password_validation", "upper")] = "1" if pw.get("upper", True) else "0"
+            ini_want[("password_validation", "lower")] = "1" if pw.get("lower", True) else "0"
+            ini_want[("password_validation", "number")] = "1" if pw.get("number", True) else "0"
+            ini_want[("password_validation", "special")] = "1" if pw.get("special", False) else "0"
+            section = ""
+            out = []
+            dirty = False
+            for line in lines:
+                s = line.strip()
+                if s.startswith("[") and s.endswith("]"):
+                    section = s[1:-1].strip()
+                    out.append(line)
+                    continue
+                if s and not s.startswith(";") and not s.startswith("#") and "=" in line:
+                    lhs, rhs = line.split("=", 1)
+                    key = lhs.strip()
+                    if (section, key) in ini_want:
+                        target_val = ini_want[(section, key)]
+                        if rhs.strip() != target_val:
+                            out.append(f"{lhs}= {target_val}\n")
+                            dirty = True
+                            continue
+                out.append(line)
+            if dirty:
+                changed.append(str(jfago_path))
+                if not check_mode:
+                    jfago_path.write_text("".join(out), encoding="utf-8")
+
+        for c in changed:
+            print(f"CHANGED: {c}")
+        if not changed:
+            print("OK: all app configs already in sync")
+      - "{{ arr_config_dir }}"
+      - >-
+        {{
+          {
+            'check_mode': ansible_check_mode,
+            'jellyfin_encoding': jellyfin_encoding_overrides,
+            'jellyfin_local_subnets': jellyfin_network_local_subnets,
+            'jellyfin_known_proxies': jellyfin_network_known_proxies,
+            'jellyfin_remote_bitrate_limit': jellyfin_remote_bitrate_limit,
+            'jellyfin_trickplay': jellyfin_trickplay_options,
+            'bazarr_general': bazarr_general_overrides,
+            'bazarr_allowed_hosts': bazarr_allowed_hosts,
+            'seerr_main': seerr_main_overrides,
+            'qbit_bt': qbittorrent_bittorrent_overrides,
+            'jfago_public_url': jfago_public_url,
+            'jfago_jellyfin_public_url': jfago_jellyfin_public_url,
+            'jfago_captcha_enabled': jfago_captcha_enabled | bool,
+            'jfago_pw': {
+              'min_length': jfago_password_min_length | int,
+              'upper': jfago_password_require_upper | bool,
+              'lower': jfago_password_require_lower | bool,
+              'number': jfago_password_require_digit | bool,
+              'special': jfago_password_require_special | bool,
+            },
+          } | to_json
+        }}
+  register: arr_reconcile_result
+  check_mode: false
+  changed_when: "'CHANGED:' in (arr_reconcile_result.stdout | default(''))"

@@ -152,6 +152,13 @@ variable "vms" {
       interface    = optional(string, "scsi1")
       file_format  = optional(string, "qcow2")
     }), null)
+    hostpci = optional(list(object({
+      device = string
+      id     = string
+      pcie   = optional(bool, false)
+      rombar = optional(bool, true)
+      xvga   = optional(bool, false)
+    })), [])
     datastore_id       = optional(string, null)
     bridge             = optional(string, "vmbr0")
     vlan_id            = optional(number, null)

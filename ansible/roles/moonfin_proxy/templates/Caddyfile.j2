@@ -37,6 +37,7 @@
 	}
 
 	encode zstd gzip
+	import /etc/caddy/blocked-ips.caddy
 
 	log {
 		output file /var/log/caddy/media-access.log {
@@ -86,6 +87,7 @@
 	}
 
 	encode zstd gzip
+	import /etc/caddy/blocked-ips.caddy
 
 	log {
 		output file /var/log/caddy/{{ site.name }}-access.log {

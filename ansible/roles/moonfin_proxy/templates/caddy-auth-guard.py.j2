@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Scan Caddy JSON access logs for auth brute-force bursts and ban IPs via Caddyfile import."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import ipaddress
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+LOG_DIR = Path("/var/log/caddy")
+BLOCKED_FILE = Path("/etc/caddy/blocked-ips.caddy")
+STATE_FILE = Path("/var/lib/caddy-auth-guard/bans.json")
+CADDY_BIN = "{{ moonfin_proxy_caddy_binary }}"
+CADDY_CONFIG = "/etc/caddy/Caddyfile"
+CADDY_ENV = Path("/etc/caddy/caddy.env")
+
+THRESHOLD = {{ moonfin_proxy_auth_guard_threshold | int }}
+WINDOW_MINUTES = {{ moonfin_proxy_auth_guard_window_minutes | int }}
+BAN_HOURS = {{ moonfin_proxy_auth_guard_ban_hours | int }}
+
+AUTH_PATH_PREFIXES = (
+    "/users/authenticatebyname",
+    "/api/auth/login",
+    "/my/token/login",
+    "/token/login",
+    "/login",
+)
+
+NEVER_BAN_NETS = [
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+]
+
+
+def is_bannable_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    if addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_multicast:
+        return False
+    return not any(addr in net for net in NEVER_BAN_NETS if addr.version == net.version)
+
+
+def load_caddy_env() -> dict[str, str]:
+    import os
+    env = dict(os.environ)
+    if CADDY_ENV.exists():
+        for line in CADDY_ENV.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+def load_state() -> dict[str, str]:
+    if not STATE_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def scan_failures(now: datetime) -> dict[str, int]:
+    cutoff = now.timestamp() - (WINDOW_MINUTES * 60)
+    counts: dict[str, int] = defaultdict(int)
+    for log_file in sorted(LOG_DIR.glob("*-access.log")):
+        try:
+            with log_file.open("r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if not line.strip().startswith("{"):
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    ts = float(rec.get("ts") or 0)
+                    if ts < cutoff:
+                        continue
+                    status = int(rec.get("status") or 0)
+                    if status not in (401, 403):
+                        continue
+                    req = rec.get("request") or {}
+                    uri = str(req.get("uri") or "").split("?", 1)[0].lower()
+                    if not any(uri.startswith(p) for p in AUTH_PATH_PREFIXES):
+                        continue
+                    client_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
+                    if is_bannable_ip(client_ip):
+                        counts[client_ip] += 1
+        except Exception as exc:
+            print(f"WARN reading {log_file}: {exc}", file=sys.stderr)
+    return counts
+
+
+def render_blocked_file(ips: list[str]) -> str:
+    if not ips:
+        return "# Managed by caddy-auth-guard (no active bans)\n"
+    joined = " ".join(sorted(ips))
+    return (
+        "# Managed by caddy-auth-guard\n"
+        f"@banned_ips client_ip {joined}\n"
+        "respond @banned_ips 403\n"
+    )
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    now = datetime.now(timezone.utc)
+    state = load_state()
+
+    # Expire old bans
+    active: dict[str, str] = {}
+    for ip, exp_iso in state.items():
+        try:
+            exp = datetime.fromisoformat(exp_iso)
+            if exp > now and is_bannable_ip(ip):
+                active[ip] = exp_iso
+        except Exception:
+            continue
+
+    counts = scan_failures(now)
+    new_bans = []
+    for ip, cnt in sorted(counts.items()):
+        if cnt >= THRESHOLD and ip not in active:
+            active[ip] = (now + timedelta(hours=BAN_HOURS)).isoformat()
+            new_bans.append((ip, cnt))
+
+    new_content = render_blocked_file(list(active.keys()))
+    old_content = BLOCKED_FILE.read_text(encoding="utf-8") if BLOCKED_FILE.exists() else ""
+
+    print(
+        f"Auth guard: {len(counts)} offending IP(s) in last {WINDOW_MINUTES}m, "
+        f"{len(new_bans)} new ban(s), {len(active)} active ban(s)."
+    )
+    for ip, cnt in new_bans:
+        print(f"  BAN {ip} ({cnt} failures)")
+
+    if args.dry_run:
+        return 0
+
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(active, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    if new_content != old_content:
+        BLOCKED_FILE.write_text(new_content, encoding="utf-8")
+        val = subprocess.run(
+            [CADDY_BIN, "validate", "--config", CADDY_CONFIG],
+            env=load_caddy_env(),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if val.returncode != 0:
+            BLOCKED_FILE.write_text(old_content, encoding="utf-8")
+            print(f"ERROR caddy validate failed; reverted: {val.stderr.strip()}", file=sys.stderr)
+            return 1
+        rel = subprocess.run(
+            ["systemctl", "reload", "caddy"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if rel.returncode != 0:
+            print(f"ERROR systemctl reload caddy failed: {rel.stderr.strip()}", file=sys.stderr)
+            return 1
+        print("Updated /etc/caddy/blocked-ips.caddy and reloaded Caddy.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -113,3 +113,114 @@ arr_disk_alert_crit_percent: 90
 arr_disk_alert_time: "20:30:00"
 arr_disk_alert_timezone: "{{ arr_tz | default('UTC') }}"
 arr_disk_alert_webhook_url: "{{ lookup('env', 'DISCORD_DISK_ALERT_WEBHOOK') | default('', true) }}"
+
+# Daily Midnight Stream Summary (Tracearr -> Discord Webhook)
+arr_stream_report_enabled: true
+arr_stream_report_time: "00:00:15"
+arr_stream_report_timezone: "{{ arr_tz | default('UTC') }}"
+arr_stream_report_webhook_url: "{{ lookup('env', 'DISCORD_STREAM_REPORT_WEBHOOK') | default('', true) }}"
+
+# Automated Config & Database Backups
+arr_backup_enabled: true
+arr_backup_dir: "{{ arr_data_dir }}/backups/arr-stack"
+arr_backup_time: "03:00:00"
+arr_backup_timezone: "{{ arr_tz | default('UTC') }}"
+arr_backup_keep_days: 7
+
+# Notify-Only Container Image Update Checker
+arr_image_updates_enabled: true
+arr_image_updates_time: "09:00:00"
+arr_image_updates_timezone: "{{ arr_tz | default('UTC') }}"
+
+# Declarative App Configuration Reconciliation (non-secret settings only)
+arr_reconcile_app_configs: true
+jellyfin_remote_bitrate_limit: 7000000
+jellyfin_network_local_subnets: []
+jellyfin_network_known_proxies: []
+jellyfin_encoding_overrides:
+  HardwareAccelerationType: "vaapi"
+  VaapiDevice: "/dev/dri/renderD128"
+  EnableHardwareEncoding: true
+  AllowHevcEncoding: true
+  AllowAv1Encoding: false
+  EnableDecodingColorDepth10Hevc: false
+  EnableAudioVbr: true
+  EnableThrottling: true
+  ThrottleDelaySeconds: 90
+  HardwareDecodingCodecs:
+    - "h264"
+    - "hevc"
+    - "mpeg2video"
+    - "vc1"
+    - "vp8"
+jellyfin_trickplay_options:
+  EnableHwAcceleration: true
+  EnableHwEncoding: true
+  EnableKeyFrameOnlyExtraction: true
+  ScanBehavior: "NonBlocking"
+  ProcessPriority: "BelowNormal"
+  ProcessThreads: 1
+bazarr_general_overrides:
+  ignore_pgs_subs: true
+  ignore_vobsub_subs: true
+  auto_update: false
+  subzero_mods: "OCR_fixes,common,remove_tags,fix_uppercase,remove_HI"
+  enabled_providers:
+    - "opensubtitlescom"
+    - "subdl"
+    - "bsplayer"
+    - "yifysubtitles"
+    - "tvsubtitles"
+    - "animetosho"
+  use_subsync: true
+  subsync_threshold: 90
+  subsync_movie_threshold: 70
+bazarr_allowed_hosts: []
+seerr_main_overrides:
+  newPlexLogin: false
+  defaultQuotas:
+    movie:
+      quotaLimit: 4
+      quotaDays: 7
+    tv:
+      quotaLimit: 1
+      quotaDays: 7
+qbittorrent_bittorrent_overrides:
+  'Session\DefaultSavePath': "/data/downloads"
+  'Session\TempPath': "/data/downloads/incomplete"
+  'Session\TempPathEnabled': true
+  'Session\GlobalMaxRatio': 2
+  'Session\GlobalMaxSeedingMinutes': 1440
+  'Session\GlobalMaxInactiveSeedingMinutes': 240
+  'Session\ShareLimitAction': "Stop"
+  'Session\QueueingSystemEnabled': false
+jfago_public_url: ""
+jfago_jellyfin_public_url: ""
+jfago_captcha_enabled: true
+
+# Jellyfin Invite & User Onboarding (jfa-go + BookOrbit sync)
+jfago_port: 8056
+jfago_internal_port: 8057
+jfago_image: "docker.io/hrfee/jfa-go:unstable"
+jfago_bookorbit_bridge_enabled: true
+jfago_bookorbit_template_username: ""
+jfago_bookorbit_template_user_prefix: "tpl_"
+jfago_bookorbit_username_map: {}
+jfago_bookorbit_skip_kids_max_rating: 10
+jfago_bookorbit_skip_livetv_only: true
+jfago_bookorbit_full_permissions:
+  - "library_download"
+  - "book_request_access"
+  - "opds_access"
+  - "kobo_sync"
+  - "koreader_sync"
+  - "notification_access"
+jfago_bookorbit_family_permissions:
+  - "library_download"
+  - "book_request_access"
+  - "notification_access"
+jfago_password_min_length: 10
+jfago_password_require_upper: true
+jfago_password_require_lower: true
+jfago_password_require_digit: true
+jfago_password_require_special: false
