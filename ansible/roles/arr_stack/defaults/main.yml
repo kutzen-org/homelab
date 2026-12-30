@@ -36,6 +36,11 @@ recyclarr_port: 7982
 maintainerr_port: 6246
 bookorbit_port: 8787
 flaresolverr_port: 8191
+byparr_image: "ghcr.io/thephaseless/byparr:latest"
+byparr_port: "{{ flaresolverr_port }}"
+dispatcharr_uwsgi_workers: 2
+dispatcharr_celery_max_workers: 2
+dispatcharr_celery_min_workers: 1
 notifiarr_port: 5454
 qbittorrent_port: 8080
 qbittorrent_peer_port: 6881
@@ -131,6 +136,25 @@ arr_backup_keep_days: 7
 arr_image_updates_enabled: true
 arr_image_updates_time: "09:00:00"
 arr_image_updates_timezone: "{{ arr_tz | default('UTC') }}"
+
+# Host Performance Tuning & Maintenance Timers
+arr_zram_enabled: true
+arr_sysctl_tuning_enabled: true
+arr_journald_max_use: "500M"
+arr_journald_max_retention: "14day"
+arr_health_watchdog_enabled: true
+arr_health_watchdog_fail_threshold: 3
+arr_health_watchdog_auto_heal_containers:
+  - "byparr"
+  - "cleanuparr"
+  - "bazarr"
+  - "recyclarr"
+  - "notifiarr"
+arr_weekly_maintenance_enabled: true
+arr_weekly_maintenance_calendar: "Sun *-*-* 04:30:00"
+arr_orphan_audit_enabled: true
+arr_orphan_audit_calendar: "Sun *-*-* 05:00:00"
+arr_maintenance_timezone: "{{ arr_tz | default('UTC') }}"
 
 # Declarative App Configuration Reconciliation (non-secret settings only)
 arr_reconcile_app_configs: true

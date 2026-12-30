@@ -41,7 +41,10 @@ TAR_EXCLUDES = [
     "*/jellyfin/cache",
     "*/jellyfin/metadata",
     "*/jellyfin/log",
-    "*/jellyfin/plugins/configurations/Moonfin/gamemeta",
+    "*/jellyfin/plugins/configurations/Moonfin/gamemeta*",
+    "*/jellyfin/plugins/configurations/Moonfin/game_thumbs",
+    "*/jellyfin/plugins/configurations/Moonfin/game-artwork-catalog",
+    "*/jellyfin/plugins/configurations/Moonfin/studio_logos",
     "*/jellyfin/plugins/configurations/Moonfin/cache",
     "*/tracearr/image-cache",
     "*/tracearr/backup",
@@ -181,11 +184,21 @@ def run_backup(dry_run: bool = False) -> int:
             raise RuntimeError(f"config tar failed (rc={proc.returncode}): {proc.stderr.strip()[:400]}")
         print(f"Archived config files: {cfg_tar.stat().st_size} bytes")
 
-        # 4. Bundle into final archive atomically
+        # 4. Bundle into final archive, verify integrity, then rename atomically
         tmp_archive = BACKUP_DIR / f".arr-stack-backup-{stamp}.tar.gz.tmp"
         with tarfile.open(tmp_archive, "w:gz") as tf:
             tf.add(db_dir, arcname="db")
             tf.add(cfg_tar, arcname="config-files.tar.gz")
+        verify = subprocess.run(
+            ["tar", "-tzf", str(tmp_archive)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=180,
+        )
+        if verify.returncode != 0:
+            tmp_archive.unlink(missing_ok=True)
+            raise RuntimeError(f"backup archive failed integrity check: {verify.stderr.strip()[:300]}")
         os.chmod(tmp_archive, 0o600)
         tmp_archive.rename(archive_path)
 

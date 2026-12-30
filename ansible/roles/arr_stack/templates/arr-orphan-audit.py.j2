@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Read-only auditor for unlinked / untracked files left in the downloads directory."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DOWNLOADS_DIR = Path("{{ arr_downloads_dir }}")
+WEBHOOK_FILE = Path("{{ arr_config_dir }}/.disk-alert-webhook")
+QBT_PORT = {{ qbittorrent_port | int }}
+MIN_ALERT_BYTES = 100 * 1000 * 1000  # 100 MB
+USER_AGENT = "homelab-orphan-audit/1.0"
+
+
+def fmt_bytes(n: float) -> str:
+    val = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1000.0 or unit == "TB":
+            return f"{int(round(val))} {unit}" if unit in ("B", "KB") else f"{val:.2f} {unit}"
+        val /= 1000.0
+    return f"{n} B"
+
+
+def get_qbt_tracked_paths() -> set[str]:
+    raw = subprocess.check_output(
+        ["podman", "exec", "qbittorrent", "curl", "-sf", f"http://127.0.0.1:{QBT_PORT}/api/v2/torrents/info"],
+        text=True,
+        timeout=30,
+    )
+    torrents = json.loads(raw)
+    tracked: set[str] = set()
+    for t in torrents:
+        cp = (t.get("content_path") or "").rstrip("/")
+        if cp:
+            tracked.add(cp)
+        sp = (t.get("save_path") or "").rstrip("/")
+        name = (t.get("name") or "").strip("/")
+        if sp and name:
+            tracked.add(f"{sp}/{name}")
+    return tracked
+
+
+def is_tracked(path_str: str, tracked: set[str]) -> bool:
+    for tp in tracked:
+        if path_str == tp or path_str.startswith(tp + "/"):
+            return True
+    return False
+
+
+def send_discord(title: str, description: str, color: int) -> None:
+    if not WEBHOOK_FILE.exists():
+        print("Webhook file missing; skipping Discord alert.")
+        return
+    url = WEBHOOK_FILE.read_text(encoding="utf-8").strip()
+    if not url:
+        return
+    payload = {
+        "embeds": [
+            {
+                "title": title,
+                "description": description[:1900],
+                "color": color,
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        ]
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=15).close()
+    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        print(f"Failed to send Discord alert: {exc}", file=sys.stderr)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--test", action="store_true")
+    args = ap.parse_args()
+
+    tracked = get_qbt_tracked_paths()
+    incomplete_dir = str((DOWNLOADS_DIR / "incomplete").resolve())
+    orphans: list[tuple[int, str]] = []
+
+    for root, dirs, files in os.walk(DOWNLOADS_DIR):
+        root_resolved = str(Path(root).resolve())
+        if root_resolved == incomplete_dir or root_resolved.startswith(incomplete_dir + "/"):
+            dirs[:] = []
+            continue
+        for fname in files:
+            if fname.endswith(".!qB") or (fname.startswith(".") and fname.endswith(".parts")):
+                continue
+            fpath = Path(root) / fname
+            try:
+                st = fpath.lstat()
+            except OSError:
+                continue
+            if not fpath.is_file() or fpath.is_symlink():
+                continue
+            # Only flag files with link count 1 (not hardlinked into media library)
+            if st.st_nlink != 1:
+                continue
+            p_str = str(fpath)
+            if not is_tracked(p_str, tracked):
+                orphans.append((st.st_size, p_str))
+
+    orphans.sort(reverse=True)
+    total_bytes = sum(sz for sz, _ in orphans)
+    print(f"Tracked qBittorrent roots: {len(tracked)}")
+    print(f"Unlinked untracked orphans: {len(orphans)} ({fmt_bytes(total_bytes)})")
+    for sz, p in orphans[:20]:
+        print(f"  {fmt_bytes(sz):>10s}  {p}")
+
+    if args.dry_run:
+        return 0
+
+    if total_bytes >= MIN_ALERT_BYTES or args.test:
+        lines = [f"Found **{len(orphans)}** unlinked, untracked file(s) totaling **{fmt_bytes(total_bytes)}** in `{DOWNLOADS_DIR}` (read-only audit; nothing deleted)."]
+        for sz, p in orphans[:10]:
+            rel = p.replace(str(DOWNLOADS_DIR) + "/", "", 1)
+            lines.append(f"• `{fmt_bytes(sz)}` — `{rel[:120]}`")
+        if len(orphans) > 10:
+            lines.append(f"*(+{len(orphans) - 10} more)*")
+        title = "[TEST] 🧹 Orphan Downloads Audit" if args.test else "🧹 Orphan Downloads Audit"
+        send_discord(title, "\n".join(lines), 0xF39C12 if total_bytes >= MIN_ALERT_BYTES else 0x2ECC71)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

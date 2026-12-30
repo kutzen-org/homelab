@@ -862,6 +862,262 @@
         state: started
       when: not ansible_check_mode or arr_image_updates_timer_stat.stat.exists
 
+- name: Configure host zram swap for memory burst protection
+  when: arr_zram_enabled | bool
+  block:
+    - name: Install systemd-zram-generator
+      ansible.builtin.apt:
+        name: systemd-zram-generator
+        state: present
+        update_cache: false
+
+    - name: Write zram-generator configuration
+      ansible.builtin.copy:
+        dest: /etc/systemd/zram-generator.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [zram0]
+          zram-size = min(ram / 4, 4096)
+          compression-algorithm = zstd
+          swap-priority = 100
+      register: arr_zram_conf
+
+    - name: Reload systemd and start zram0
+      ansible.builtin.systemd_service:
+        name: systemd-zram-setup@zram0.service
+        daemon_reload: true
+        state: started
+      when: arr_zram_conf.changed and not ansible_check_mode
+
+- name: Configure host kernel sysctl tuning for arr_stack
+  when: arr_sysctl_tuning_enabled | bool
+  block:
+    - name: Write sysctl tuning file
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-homelab-arr.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          vm.swappiness = 10
+          fs.inotify.max_user_instances = 512
+          fs.inotify.max_user_watches = 524288
+          net.core.rmem_max = 8388608
+          net.core.wmem_max = 8388608
+      register: arr_sysctl_conf
+
+    - name: Apply sysctl tuning
+      ansible.builtin.command: sysctl --system
+      when: arr_sysctl_conf.changed and not ansible_check_mode
+      changed_when: true
+
+- name: Configure journald disk cap
+  block:
+    - name: Ensure journald drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write journald size and retention cap
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/99-homelab-cap.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Journal]
+          SystemMaxUse={{ arr_journald_max_use }}
+          MaxRetentionSec={{ arr_journald_max_retention }}
+      register: arr_journald_conf
+
+    - name: Restart systemd-journald when cap config changes
+      ansible.builtin.systemd_service:
+        name: systemd-journald
+        state: restarted
+      when: arr_journald_conf.changed and not ansible_check_mode
+
+- name: Configure container health watchdog timer
+  when: arr_health_watchdog_enabled | bool
+  block:
+    - name: Deploy container health watchdog script
+      ansible.builtin.template:
+        src: arr-health-watchdog.py.j2
+        dest: /usr/local/sbin/arr-health-watchdog.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy container health watchdog systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-health-watchdog.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Monitor Podman container health and alert Discord
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-health-watchdog.py --auto-heal
+      register: arr_health_watchdog_service
+
+    - name: Deploy container health watchdog systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-health-watchdog.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run container health watchdog every 5 minutes
+
+          [Timer]
+          OnBootSec=3min
+          OnUnitActiveSec=5min
+          AccuracySec=30s
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_health_watchdog_timer
+
+    - name: Reload systemd daemon when health watchdog units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_health_watchdog_service.changed or arr_health_watchdog_timer.changed
+
+    - name: Enable and start container health watchdog timer
+      ansible.builtin.systemd_service:
+        name: arr-health-watchdog.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
+- name: Configure weekly arr_stack maintenance timer
+  when: arr_weekly_maintenance_enabled | bool
+  block:
+    - name: Deploy weekly maintenance script
+      ansible.builtin.template:
+        src: arr-weekly-maintenance.py.j2
+        dest: /usr/local/sbin/arr-weekly-maintenance.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy weekly maintenance systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-weekly-maintenance.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Weekly non-disruptive arr_stack maintenance
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-weekly-maintenance.py
+      register: arr_weekly_maint_service
+
+    - name: Deploy weekly maintenance systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-weekly-maintenance.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run weekly arr_stack maintenance
+
+          [Timer]
+          OnCalendar={{ arr_weekly_maintenance_calendar }} {{ arr_maintenance_timezone }}
+          AccuracySec=10min
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_weekly_maint_timer
+
+    - name: Reload systemd daemon when weekly maintenance units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_weekly_maint_service.changed or arr_weekly_maint_timer.changed
+
+    - name: Enable and start weekly maintenance timer
+      ansible.builtin.systemd_service:
+        name: arr-weekly-maintenance.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
+- name: Configure weekly read-only orphan downloads audit timer
+  when: arr_orphan_audit_enabled | bool
+  block:
+    - name: Deploy orphan downloads audit script
+      ansible.builtin.template:
+        src: arr-orphan-audit.py.j2
+        dest: /usr/local/sbin/arr-orphan-audit.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy orphan downloads audit systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-orphan-audit.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Weekly read-only orphan downloads audit (Discord report)
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-orphan-audit.py
+      register: arr_orphan_audit_service
+
+    - name: Deploy orphan downloads audit systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-orphan-audit.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run weekly read-only orphan downloads audit
+
+          [Timer]
+          OnCalendar={{ arr_orphan_audit_calendar }} {{ arr_maintenance_timezone }}
+          AccuracySec=10min
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_orphan_audit_timer
+
+    - name: Reload systemd daemon when orphan audit units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_orphan_audit_service.changed or arr_orphan_audit_timer.changed
+
+    - name: Enable and start orphan downloads audit timer
+      ansible.builtin.systemd_service:
+        name: arr-orphan-audit.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
 - name: Reconcile declarative app configuration files
   ansible.builtin.import_tasks: app_configs.yml
   when: arr_reconcile_app_configs | bool
