@@ -1118,6 +1118,66 @@
         state: started
       when: not ansible_check_mode
 
+- name: Configure rate-limited Radarr/Sonarr missing and upgrade hunter timer
+  when: arr_upgrade_hunter_enabled | bool
+  block:
+    - name: Deploy arr upgrade hunter script
+      ansible.builtin.template:
+        src: arr-upgrade-hunter.py.j2
+        dest: /usr/local/sbin/arr-upgrade-hunter.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy arr upgrade hunter systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-upgrade-hunter.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Rate-limited Radarr/Sonarr missing & upgrade search
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-upgrade-hunter.py
+      register: arr_upgrade_hunter_service
+
+    - name: Deploy arr upgrade hunter systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-upgrade-hunter.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run rate-limited Radarr/Sonarr missing & upgrade search every {{ arr_upgrade_hunter_interval }}
+
+          [Timer]
+          OnBootSec=15min
+          OnUnitActiveSec={{ arr_upgrade_hunter_interval }}
+          AccuracySec=5min
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_upgrade_hunter_timer
+
+    - name: Reload systemd daemon when upgrade hunter units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_upgrade_hunter_service.changed or arr_upgrade_hunter_timer.changed
+
+    - name: Enable and start arr upgrade hunter timer
+      ansible.builtin.systemd_service:
+        name: arr-upgrade-hunter.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
 - name: Reconcile declarative app configuration files
   ansible.builtin.import_tasks: app_configs.yml
   when: arr_reconcile_app_configs | bool

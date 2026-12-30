@@ -155,6 +155,12 @@ arr_weekly_maintenance_calendar: "Sun *-*-* 04:30:00"
 arr_orphan_audit_enabled: true
 arr_orphan_audit_calendar: "Sun *-*-* 05:00:00"
 arr_maintenance_timezone: "{{ arr_tz | default('UTC') }}"
+arr_upgrade_hunter_enabled: true
+arr_upgrade_hunter_interval: "6h"
+arr_upgrade_hunter_missing_batch: 2
+arr_upgrade_hunter_upgrade_batch: 2
+arr_upgrade_hunter_max_queue: 5
+arr_upgrade_hunter_cooldown_days: 14
 
 # Declarative App Configuration Reconciliation (non-secret settings only)
 arr_reconcile_app_configs: true

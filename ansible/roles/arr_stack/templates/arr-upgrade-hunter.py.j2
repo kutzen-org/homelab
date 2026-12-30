@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Rate-limited, zero-port missing & upgrade searcher for Radarr and Sonarr."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+
+CONFIG_DIR = Path("{{ arr_config_dir }}")
+RADARR_URL = "http://127.0.0.1:{{ radarr_port }}"
+SONARR_URL = "http://127.0.0.1:{{ sonarr_port }}"
+STATE_DIR = Path("/var/lib/arr-upgrade-hunter")
+STATE_FILE = STATE_DIR / "state.json"
+
+MISSING_BATCH = {{ arr_upgrade_hunter_missing_batch | int }}
+UPGRADE_BATCH = {{ arr_upgrade_hunter_upgrade_batch | int }}
+MAX_QUEUE = {{ arr_upgrade_hunter_max_queue | int }}
+COOLDOWN_DAYS = {{ arr_upgrade_hunter_cooldown_days | int }}
+
+
+def read_api_key(config_xml: Path) -> str:
+    root = ET.parse(config_xml).getroot()
+    node = root.find("ApiKey")
+    if node is None or not (node.text or "").strip():
+        raise RuntimeError(f"Missing ApiKey in {config_xml}")
+    return node.text.strip()
+
+
+def api_request(base_url: str, api_key: str, path: str, method: str = "GET", payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"X-Api-Key": api_key, "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw else {}
+
+
+def parse_iso_utc(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def load_state(now_utc: datetime) -> dict[str, str]:
+    if not STATE_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+    except Exception:
+        return {}
+    cutoff = now_utc - timedelta(days=COOLDOWN_DAYS)
+    cleaned: dict[str, str] = {}
+    for k, ts in raw.items():
+        dt = parse_iso_utc(str(ts))
+        if dt is not None and dt >= cutoff:
+            cleaned[str(k)] = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return cleaned
+
+
+def save_state(state: dict[str, str]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE_DIR, 0o750)
+    tmp = STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.rename(STATE_FILE)
+
+
+def hunt_radarr(state: dict[str, str], now_utc: datetime, dry_run: bool) -> int:
+    cfg = CONFIG_DIR / "radarr/config.xml"
+    if not cfg.exists():
+        print("radarr: config.xml missing; skipping")
+        return 0
+    key = read_api_key(cfg)
+
+    queue = api_request(RADARR_URL, key, "/api/v3/queue?pageSize=1")
+    q_total = int(queue.get("totalRecords", 0))
+    if q_total >= MAX_QUEUE:
+        print(f"radarr: queue={q_total} >= {MAX_QUEUE}; pausing run")
+        return 0
+
+    missing_resp = api_request(
+        RADARR_URL,
+        key,
+        "/api/v3/wanted/missing?page=1&pageSize=100&monitored=true&sortKey=movieMetadata.digitalRelease&sortDirection=descending",
+    )
+    missing_pick: list[tuple[int, str]] = []
+    for rec in missing_resp.get("records", []):
+        mid = rec.get("id")
+        if mid is None or not rec.get("monitored") or not rec.get("isAvailable"):
+            continue
+        sk = f"radarr:movie:{mid}"
+        if sk in state:
+            continue
+        missing_pick.append((int(mid), str(rec.get("title") or mid)))
+        if len(missing_pick) >= MISSING_BATCH:
+            break
+
+    missing_ids = {mid for mid, _ in missing_pick}
+
+    cutoff_resp = api_request(
+        RADARR_URL,
+        key,
+        "/api/v3/wanted/cutoff?page=1&pageSize=100&monitored=true&sortKey=movieMetadata.title&sortDirection=ascending",
+    )
+    upgrade_pick: list[tuple[int, str]] = []
+    for rec in cutoff_resp.get("records", []):
+        mid = rec.get("id")
+        if mid is None or int(mid) in missing_ids or not rec.get("monitored") or not rec.get("hasFile"):
+            continue
+        sk = f"radarr:movie:{mid}"
+        if sk in state:
+            continue
+        upgrade_pick.append((int(mid), str(rec.get("title") or mid)))
+        if len(upgrade_pick) >= UPGRADE_BATCH:
+            break
+
+    selected = missing_pick + upgrade_pick
+    print(
+        f"radarr: queue={q_total}/{MAX_QUEUE} missing_total={missing_resp.get('totalRecords', 0)} "
+        f"cutoff_total={cutoff_resp.get('totalRecords', 0)} "
+        f"selected_missing={[t for _, t in missing_pick]} selected_upgrades={[t for _, t in upgrade_pick]}"
+    )
+
+    if selected and not dry_run:
+        ids = [mid for mid, _ in selected]
+        api_request(RADARR_URL, key, "/api/v3/command", method="POST", payload={"name": "MoviesSearch", "movieIds": ids})
+        stamp = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for mid in ids:
+            state[f"radarr:movie:{mid}"] = stamp
+        print(f"radarr: triggered MoviesSearch for {len(ids)} movie(s)")
+    return len(selected)
+
+
+def ep_label(rec: dict) -> str:
+    series = rec.get("series") or {}
+    stitle = series.get("title") or f"series:{rec.get('seriesId')}"
+    sn = int(rec.get("seasonNumber") or 0)
+    en = int(rec.get("episodeNumber") or 0)
+    return f"{stitle} S{sn:02d}E{en:02d}"
+
+
+def hunt_sonarr(state: dict[str, str], now_utc: datetime, dry_run: bool) -> int:
+    cfg = CONFIG_DIR / "sonarr/config.xml"
+    if not cfg.exists():
+        print("sonarr: config.xml missing; skipping")
+        return 0
+    key = read_api_key(cfg)
+
+    queue = api_request(SONARR_URL, key, "/api/v3/queue?pageSize=1")
+    q_total = int(queue.get("totalRecords", 0))
+    if q_total >= MAX_QUEUE:
+        print(f"sonarr: queue={q_total} >= {MAX_QUEUE}; pausing run")
+        return 0
+
+    missing_resp = api_request(
+        SONARR_URL,
+        key,
+        "/api/v3/wanted/missing?page=1&pageSize=100&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=descending",
+    )
+    missing_pick: list[tuple[int, str]] = []
+    for rec in missing_resp.get("records", []):
+        eid = rec.get("id")
+        sn = int(rec.get("seasonNumber") or 0)
+        air_dt = parse_iso_utc(rec.get("airDateUtc"))
+        if eid is None or not rec.get("monitored") or sn <= 0 or air_dt is None or air_dt > now_utc:
+            continue
+        sk = f"sonarr:ep:{eid}"
+        if sk in state:
+            continue
+        missing_pick.append((int(eid), ep_label(rec)))
+        if len(missing_pick) >= MISSING_BATCH:
+            break
+
+    missing_ids = {eid for eid, _ in missing_pick}
+
+    cutoff_resp = api_request(
+        SONARR_URL,
+        key,
+        "/api/v3/wanted/cutoff?page=1&pageSize=100&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=descending",
+    )
+    upgrade_pick: list[tuple[int, str]] = []
+    for rec in cutoff_resp.get("records", []):
+        eid = rec.get("id")
+        sn = int(rec.get("seasonNumber") or 0)
+        if eid is None or int(eid) in missing_ids or not rec.get("monitored") or not rec.get("hasFile") or sn <= 0:
+            continue
+        sk = f"sonarr:ep:{eid}"
+        if sk in state:
+            continue
+        upgrade_pick.append((int(eid), ep_label(rec)))
+        if len(upgrade_pick) >= UPGRADE_BATCH:
+            break
+
+    selected = missing_pick + upgrade_pick
+    print(
+        f"sonarr: queue={q_total}/{MAX_QUEUE} missing_total={missing_resp.get('totalRecords', 0)} "
+        f"cutoff_total={cutoff_resp.get('totalRecords', 0)} "
+        f"selected_missing={[t for _, t in missing_pick]} selected_upgrades={[t for _, t in upgrade_pick]}"
+    )
+
+    if selected and not dry_run:
+        ids = [eid for eid, _ in selected]
+        api_request(SONARR_URL, key, "/api/v3/command", method="POST", payload={"name": "EpisodeSearch", "episodeIds": ids})
+        stamp = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for eid in ids:
+            state[f"sonarr:ep:{eid}"] = stamp
+        print(f"sonarr: triggered EpisodeSearch for {len(ids)} episode(s)")
+    return len(selected)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    now_utc = datetime.now(timezone.utc)
+    state = load_state(now_utc)
+    prefix = "[dry-run] " if args.dry_run else ""
+    print(f"{prefix}arr-upgrade-hunter starting (cooldown_entries={len(state)}, cooldown={COOLDOWN_DAYS}d)")
+
+    rc = 0
+    for name, fn in (("radarr", hunt_radarr), ("sonarr", hunt_sonarr)):
+        try:
+            fn(state, now_utc, dry_run=args.dry_run)
+        except urllib.error.HTTPError as exc:
+            print(f"ERROR: {name} HTTP {exc.code}: {exc.reason}", file=sys.stderr)
+            rc = 1
+        except Exception as exc:
+            print(f"ERROR: {name}: {exc}", file=sys.stderr)
+            rc = 1
+
+    if not args.dry_run:
+        save_state(state)
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
