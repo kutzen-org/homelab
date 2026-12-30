@@ -28,4 +28,26 @@ if [[ "${qbt_status}" != "running" || "${qbt_netns}" != "${gluetun_netns}" ]]; t
   echo "arr-qbt-netns-sync: qbittorrent status=${qbt_status} netns=${qbt_netns:-none} != gluetun netns=${gluetun_netns}; recreating qbittorrent"
   cd "${COMPOSE_DIR}"
   podman-compose -f docker-compose.yml up -d --force-recreate qbittorrent
+  for _ in $(seq 1 10); do
+    if podman exec qbittorrent curl -sf "http://127.0.0.1:{{ qbittorrent_port }}/api/v2/app/preferences" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+fi
+
+# Sync Gluetun's dynamic NAT-PMP forwarded port into qBittorrent over container loopback
+# (Podman NATs host loopback calls to the bridge IP; exec inside qbittorrent hits true 127.0.0.1).
+forwarded_port="$(podman exec gluetun cat /tmp/gluetun/forwarded_port 2>/dev/null | tr -d '[:space:]' || true)"
+if [[ "${forwarded_port}" =~ ^[0-9]+$ ]] && (( forwarded_port >= 1024 && forwarded_port <= 65535 )); then
+  prefs_json="$(podman exec qbittorrent curl -sf "http://127.0.0.1:{{ qbittorrent_port }}/api/v2/app/preferences" 2>/dev/null || true)"
+  if [[ -n "${prefs_json}" ]]; then
+    cur_port="$(printf '%s' "${prefs_json}" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("listen_port", ""))' 2>/dev/null || true)"
+    if [[ -n "${cur_port}" && "${cur_port}" != "${forwarded_port}" ]]; then
+      podman exec qbittorrent curl -sf -X POST \
+        --data-urlencode "json={\"listen_port\":${forwarded_port}}" \
+        "http://127.0.0.1:{{ qbittorrent_port }}/api/v2/app/setPreferences" >/dev/null
+      echo "arr-qbt-netns-sync: updated qbittorrent listen_port ${cur_port} -> ${forwarded_port}"
+    fi
+  fi
 fi

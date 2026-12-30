@@ -75,6 +75,21 @@ maintainerr_image: "ghcr.io/maintainerr/maintainerr:latest"
 
 # Jellyball (official linux/amd64 image on GHCR)
 jellyball_image: "ghcr.io/darthbitbeard/jellyball:latest"
+jellyball_hwaccel_image: "localhost/jellyball-qsv:latest"
+jellyball_session_live_edge_segments: 5
+jellyball_session_window_seconds: 60
+jellyball_session_stale_seconds: 25
+jellyball_provider_guard_enabled: true
+jellyball_provider_guard_window_minutes: 15
+jellyball_provider_guard_threshold: 3
+jellyball_provider_guard_not_hls_threshold: 2
+jellyball_provider_guard_cooldown_seconds: 21600
+jellyball_provider_guard_exempt_providers:
+  - "IPTV-Org"
+jellyball_channel_sync_enabled: true
+jellyball_channel_sync_startup_grace_seconds: 240
+jellyball_channel_sync_refresh_cooldown_seconds: 300
+jellyball_channel_sync_pinned_team_ids: []
 
 # BookOrbit + pgvector Postgres
 bookorbit_postgres_image: "docker.io/pgvector/pgvector:pg16"
@@ -87,3 +102,14 @@ bookorbit_request_encryption_key: "{{ lookup('env', 'BOOK_REQUEST_ENCRYPTION_KEY
 bookorbit_email_encryption_key: "{{ lookup('env', 'EMAIL_ENCRYPTION_KEY') | default('', true) }}"
 bookorbit_ai_encryption_key: "{{ lookup('env', 'AI_ENCRYPTION_KEY') | default('', true) }}"
 bookorbit_app_url: "https://books.{{ homelab_domain | default('homelab.internal', true) }}"
+
+# Daily Storage Report (Discord Webhook)
+arr_disk_alert_enabled: true
+arr_disk_alert_mounts:
+  - "/"
+  - "{{ arr_data_dir }}"
+arr_disk_alert_warn_percent: 80
+arr_disk_alert_crit_percent: 90
+arr_disk_alert_time: "20:30:00"
+arr_disk_alert_timezone: "{{ arr_tz | default('UTC') }}"
+arr_disk_alert_webhook_url: "{{ lookup('env', 'DISCORD_DISK_ALERT_WEBHOOK') | default('', true) }}"

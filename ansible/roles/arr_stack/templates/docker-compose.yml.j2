@@ -111,7 +111,7 @@ services:
 
   # 7. Live Sports Tuner & M3U Provider for Jellyfin
   jellyball:
-    image: {{ jellyball_image }}
+    image: {{ jellyball_hwaccel_image if jellyball_multiview_hwaccel == 'qsv' else jellyball_image }}
     container_name: jellyball
     environment:
       - TZ={{ arr_tz }}
@@ -122,6 +122,9 @@ services:
       - JELLYBALL_HOST=0.0.0.0
       - JELLYFIN_URL=http://jellyfin:8096
       - MULTIVIEW_HWACCEL={{ jellyball_multiview_hwaccel }}
+      - SESSION_LIVE_EDGE_SEGMENTS={{ jellyball_session_live_edge_segments }}
+      - SESSION_WINDOW_SECONDS={{ jellyball_session_window_seconds }}
+      - SESSION_STALE_SECONDS={{ jellyball_session_stale_seconds }}
     volumes:
       - {{ arr_config_dir }}/jellyball:/app/data
 {% if jellyfin_enable_hwaccel | bool %}

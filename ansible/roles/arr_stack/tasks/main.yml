@@ -300,6 +300,34 @@
         - arr_sonarr_api_key | length > 0
       no_log: true
 
+- name: Build custom Jellyball image with Intel QSV drivers when enabled
+  when: jellyball_multiview_hwaccel == 'qsv'
+  block:
+    - name: Deploy Jellyball QSV Containerfile
+      ansible.builtin.template:
+        src: Containerfile.jellyball.j2
+        dest: "{{ arr_base_dir }}/Containerfile.jellyball"
+        owner: root
+        group: root
+        mode: "0644"
+      register: arr_jellyball_containerfile
+
+    - name: Check if custom Jellyball QSV image already exists
+      ansible.builtin.command:
+        cmd: "podman image exists {{ jellyball_hwaccel_image }}"
+      register: arr_jellyball_image_check
+      changed_when: false
+      failed_when: false
+
+    - name: Build custom Jellyball QSV image
+      ansible.builtin.command:
+        cmd: "podman build -t {{ jellyball_hwaccel_image }} -f Containerfile.jellyball ."
+        chdir: "{{ arr_base_dir }}"
+      when:
+        - arr_jellyball_containerfile.changed or arr_jellyball_image_check.rc != 0
+        - not ansible_check_mode
+      changed_when: true
+
 - name: Deploy comprehensive media stack compose template
   ansible.builtin.template:
     src: docker-compose.yml.j2
@@ -384,3 +412,143 @@
         enabled: true
         state: started
       when: not ansible_check_mode or arr_qbt_sync_timer_stat.stat.exists
+
+- name: Configure dynamic HTTP 403 provider guard for Jellyball
+  when: jellyball_provider_guard_enabled | bool
+  block:
+    - name: Deploy Jellyball provider guard script
+      ansible.builtin.template:
+        src: jellyball-provider-guard.py.j2
+        dest: /usr/local/sbin/jellyball-provider-guard.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy Jellyball provider guard systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jellyball-provider-guard.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Auto-disable Jellyball providers returning repeated HTTP 403s
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/jellyball-provider-guard.py
+      register: jellyball_provider_guard_service
+
+    - name: Deploy Jellyball provider guard systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jellyball-provider-guard.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Check Jellyball provider 403 rejections every 2 minutes
+
+          [Timer]
+          OnBootSec=120s
+          OnUnitActiveSec=120s
+          AccuracySec=15s
+
+          [Install]
+          WantedBy=timers.target
+      register: jellyball_provider_guard_timer
+
+    - name: Reload systemd daemon when Jellyball provider guard units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: jellyball_provider_guard_service.changed or jellyball_provider_guard_timer.changed
+
+    - name: Check if jellyball-provider-guard.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/jellyball-provider-guard.timer
+      register: jellyball_provider_guard_timer_stat
+      check_mode: false
+
+    - name: Enable and start Jellyball provider guard timer
+      ansible.builtin.systemd_service:
+        name: jellyball-provider-guard.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or jellyball_provider_guard_timer_stat.stat.exists
+
+- name: Configure daily disk usage Discord report
+  when: arr_disk_alert_enabled | bool
+  block:
+    - name: Deploy Discord disk alert webhook file when provided
+      ansible.builtin.copy:
+        dest: "{{ arr_config_dir }}/.disk-alert-webhook"
+        content: "{{ arr_disk_alert_webhook_url | trim }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: arr_disk_alert_webhook_url | length > 0
+      no_log: true
+
+    - name: Deploy daily disk usage report script
+      ansible.builtin.template:
+        src: arr-disk-alert.py.j2
+        dest: /usr/local/sbin/arr-disk-alert.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy daily disk usage report systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-disk-alert.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Send daily disk usage report to Discord
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          ExecStart=/usr/bin/python3 /usr/local/sbin/arr-disk-alert.py
+      register: arr_disk_alert_service
+
+    - name: Deploy daily disk usage report systemd timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/arr-disk-alert.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Send daily disk usage report to Discord
+
+          [Timer]
+          OnCalendar=*-*-* {{ arr_disk_alert_time }} {{ arr_disk_alert_timezone }}
+          AccuracySec=1min
+          Persistent=false
+
+          [Install]
+          WantedBy=timers.target
+      register: arr_disk_alert_timer
+
+    - name: Reload systemd daemon when daily disk usage report units change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: arr_disk_alert_service.changed or arr_disk_alert_timer.changed
+
+    - name: Check if arr-disk-alert.timer exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/arr-disk-alert.timer
+      register: arr_disk_alert_timer_stat
+      check_mode: false
+
+    - name: Enable and start daily disk usage report timer
+      ansible.builtin.systemd_service:
+        name: arr-disk-alert.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode or arr_disk_alert_timer_stat.stat.exists

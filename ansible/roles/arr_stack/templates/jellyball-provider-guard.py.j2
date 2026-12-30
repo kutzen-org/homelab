@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Guard Jellyball providers (403/non-HLS) and sync channel visibility to Dispatcharr/Jellyfin."""
+
+from __future__ import annotations
+
+import base64
+from collections import Counter
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+JELLYBALL_URL = "http://127.0.0.1:{{ jellyball_port }}"
+JELLYFIN_URL = "http://127.0.0.1:{{ jellyfin_port }}"
+DATA_DIR = Path("{{ arr_config_dir }}/jellyball")
+DB_PATH = DATA_DIR / "sports_proxy.db"
+JELLYFIN_DB = Path("{{ arr_config_dir }}/jellyfin/data/jellyfin.db")
+PASSWORD_FILE = DATA_DIR / "dashboard-password.txt"
+STATE_FILE = DATA_DIR / ".provider-guard-state.json"
+
+WINDOW_MINUTES = {{ jellyball_provider_guard_window_minutes }}
+THRESHOLD_403 = {{ jellyball_provider_guard_threshold }}
+THRESHOLD_NOT_HLS = {{ jellyball_provider_guard_not_hls_threshold }}
+COOLDOWN_SECONDS = {{ jellyball_provider_guard_cooldown_seconds }}
+EXEMPT_PROVIDERS = set({{ jellyball_provider_guard_exempt_providers | to_json }})
+
+CHANNEL_SYNC_ENABLED = {{ 'True' if jellyball_channel_sync_enabled else 'False' }}
+STARTUP_GRACE_SECONDS = {{ jellyball_channel_sync_startup_grace_seconds }}
+REFRESH_COOLDOWN_SECONDS = {{ jellyball_channel_sync_refresh_cooldown_seconds }}
+PINNED_TEAM_IDS = set({{ jellyball_channel_sync_pinned_team_ids | to_json }})
+
+REJECT_403_RE = re.compile(
+    r"Stream candidate rejected provider=([^\s]+).*?reason=playlist http_403"
+)
+NOT_HLS_RE = re.compile(
+    r"Upstream playlist is not HLS .*?source=([^\s]+)"
+)
+DISPATCHARR_SYNC_SCRIPT = r"""
+import json, re, sys
+desired = json.loads(sys.stdin.read())
+pat = re.compile(r"/stream/([^/]+)\.m3u8$")
+changed = []
+visible = 0
+hidden = 0
+qs = Channel.objects.filter(
+    streams__m3u_account__server_url__contains="jellyball"
+).distinct().prefetch_related("streams").order_by("channel_number")
+for ch in qs:
+    team_id = None
+    for st in ch.streams.all():
+        m = pat.search(st.url or "")
+        if m:
+            team_id = m.group(1)
+            break
+    if not team_id or team_id not in desired:
+        continue
+    want_hidden = not bool(desired[team_id])
+    if ch.hidden_from_output != want_hidden:
+        ch.hidden_from_output = want_hidden
+        ch.save(update_fields=["hidden_from_output"])
+        changed.append({
+            "num": ch.channel_number,
+            "name": ch.name,
+            "team_id": team_id,
+            "hidden": want_hidden,
+        })
+    if want_hidden:
+        hidden += 1
+    else:
+        visible += 1
+print("SYNC_JSON:" + json.dumps({"changed": changed, "visible": visible, "hidden": hidden}))
+"""
+
+
+def load_auth_header() -> str | None:
+    if not PASSWORD_FILE.is_file():
+        return None
+    password = PASSWORD_FILE.read_text(encoding="utf-8").strip()
+    if not password:
+        return None
+    token = base64.b64encode(f"admin:{password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
+
+
+def load_state() -> dict[str, dict]:
+    if not STATE_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict[str, dict]) -> None:
+    tmp = STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, STATE_FILE)
+
+
+def load_db_info() -> tuple[dict[str, tuple[bool, int | None]], dict[str, int]]:
+    providers: dict[str, tuple[bool, int | None]] = {}
+    ok_counts: dict[str, int] = {}
+    if not DB_PATH.is_file():
+        return providers, ok_counts
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
+    try:
+        for name, enabled, priority in conn.execute(
+            "SELECT name, enabled, priority FROM provider_settings"
+        ):
+            providers[name] = (bool(enabled), priority)
+        for name, cnt in conn.execute(
+            "SELECT provider, COUNT(*) FROM provider_performance "
+            "WHERE outcome = 'ok' AND timestamp >= datetime('now', ?) "
+            "GROUP BY provider",
+            (f"-{WINDOW_MINUTES} minutes",),
+        ):
+            ok_counts[name] = int(cnt)
+    finally:
+        conn.close()
+    return providers, ok_counts
+
+
+def set_provider(name: str, enabled: bool, priority: int | None, auth_header: str) -> None:
+    encoded = urllib.parse.quote(name, safe="")
+    url = f"{JELLYBALL_URL}/api/providers/{encoded}/settings"
+    payload = json.dumps({"enabled": enabled, "priority": priority}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": auth_header,
+            "Content-Type": "application/json",
+            "Origin": JELLYBALL_URL,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        resp.read()
+
+
+def scan_logs() -> tuple[Counter[str], Counter[str]]:
+    counts_403: Counter[str] = Counter()
+    counts_not_hls: Counter[str] = Counter()
+    res = subprocess.run(
+        ["podman", "logs", "--since", f"{WINDOW_MINUTES}m", "jellyball"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return counts_403, counts_not_hls
+    combined = (res.stdout or "") + "\n" + (res.stderr or "")
+    for match in REJECT_403_RE.finditer(combined):
+        counts_403[match.group(1)] += 1
+    for match in NOT_HLS_RE.finditer(combined):
+        counts_not_hls[match.group(1)] += 1
+    return counts_403, counts_not_hls
+
+
+def jellyball_uptime_seconds() -> float | None:
+    res = subprocess.run(
+        ["podman", "inspect", "-f", "{% raw %}{{.State.Status}} {{.State.StartedAt}}{% endraw %}", "jellyball"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    parts = res.stdout.strip().split()
+    if len(parts) < 3 or parts[0] != "running":
+        return None
+    ts_str = f"{parts[1]} {parts[2].split('.')[0]}"
+    try:
+        started = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return (datetime.now(timezone.utc) - started).total_seconds()
+
+
+def fetch_jellyball_channels(auth_header: str) -> list[dict]:
+    req = urllib.request.Request(
+        f"{JELLYBALL_URL}/api/status",
+        headers={"Authorization": auth_header},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    channels = data.get("channels") or []
+    return list(channels.values()) if isinstance(channels, dict) else list(channels)
+
+
+def apply_dispatcharr_visibility(desired_visible: dict[str, bool]) -> dict:
+    res = subprocess.run(
+        ["podman", "exec", "-i", "dispatcharr", "python3", "/app/manage.py", "shell", "-c", DISPATCHARR_SYNC_SCRIPT],
+        input=json.dumps(desired_visible),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Dispatcharr shell failed (rc={res.returncode})")
+    for line in res.stdout.splitlines():
+        if line.startswith("SYNC_JSON:"):
+            return json.loads(line[10:])
+    raise RuntimeError("Missing SYNC_JSON marker from Dispatcharr")
+
+
+def _jellyfin_request(path: str, headers: dict[str, str], method: str = "GET") -> bytes:
+    req = urllib.request.Request(f"{JELLYFIN_URL}{path}", headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.read()
+
+
+def trigger_jellyfin_guide_refresh(double_pass: bool = False) -> bool:
+    if not JELLYFIN_DB.is_file():
+        return False
+    conn = sqlite3.connect(f"file:{JELLYFIN_DB}?mode=ro", uri=True, timeout=5.0)
+    try:
+        row = conn.execute(
+            "SELECT AccessToken FROM ApiKeys "
+            "ORDER BY CASE WHEN Name='jellyball' THEN 0 ELSE 1 END LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        return False
+
+    headers = {"Authorization": f'MediaBrowser Token="{row[0]}"'}
+    subprocess.run(
+        ["podman", "exec", "jellyfin", "sh", "-c", "rm -f /cache/xmltv/*.xml"],
+        capture_output=True,
+        check=False,
+    )
+    tasks = json.loads(_jellyfin_request("/ScheduledTasks", headers).decode("utf-8"))
+    task = next((t for t in tasks if (t.get("Name") or "") == "Refresh Guide"), None)
+    if not task:
+        return False
+    tid = task["Id"]
+    _jellyfin_request(f"/ScheduledTasks/Running/{tid}", headers, method="POST")
+
+    if double_pass:
+        for _ in range(18):
+            time.sleep(2)
+            tasks = json.loads(_jellyfin_request("/ScheduledTasks", headers).decode("utf-8"))
+            cur = next((t for t in tasks if t.get("Id") == tid), None)
+            if cur and cur.get("State") == "Idle":
+                _jellyfin_request(f"/ScheduledTasks/Running/{tid}", headers, method="POST")
+                break
+    return True
+
+
+def sync_channels(auth_header: str, state: dict[str, dict], now: float) -> bool:
+    if not CHANNEL_SYNC_ENABLED:
+        return False
+    uptime = jellyball_uptime_seconds()
+    if uptime is None or uptime < STARTUP_GRACE_SECONDS:
+        print(
+            f"channel-sync: skipped during startup grace "
+            f"(uptime={uptime if uptime is not None else 'unknown'}s < {STARTUP_GRACE_SECONDS}s)"
+        )
+        return False
+
+    channels = fetch_jellyball_channels(auth_header)
+    desired_visible: dict[str, bool] = {}
+    for ch in channels:
+        team_id = str(ch.get("team_id") or "").strip()
+        if not team_id:
+            continue
+        desired_visible[team_id] = (
+            team_id in PINNED_TEAM_IDS
+            or int(ch.get("candidate_count") or 0) > 0
+            or bool(ch.get("watching"))
+        )
+
+    res = apply_dispatcharr_visibility(desired_visible)
+    sync_meta = state.setdefault("_sync", {})
+    meta_changed = False
+    changes = res.get("changed") or []
+    if changes:
+        for item in changes:
+            action = "Hidden" if item["hidden"] else "Shown"
+            print(
+                f"channel-sync: {action} #{item['num']} {item['name']} ({item['team_id']})"
+            )
+        sync_meta["pending_refresh"] = True
+        if any(not item["hidden"] for item in changes):
+            sync_meta["pending_double_refresh"] = True
+        meta_changed = True
+
+    if (
+        sync_meta.get("pending_refresh")
+        and now - float(sync_meta.get("last_refresh", 0)) >= REFRESH_COOLDOWN_SECONDS
+    ):
+        double_pass = bool(sync_meta.get("pending_double_refresh"))
+        if trigger_jellyfin_guide_refresh(double_pass=double_pass):
+            sync_meta["last_refresh"] = int(now)
+            sync_meta["pending_refresh"] = False
+            sync_meta["pending_double_refresh"] = False
+            meta_changed = True
+            mode = "2-pass" if double_pass else "1-pass"
+            print(
+                f"Triggered Jellyfin Refresh Guide ({mode}) after channel visibility change "
+                f"(visible={res.get('visible')}, hidden={res.get('hidden')})"
+            )
+    return meta_changed
+
+
+def main() -> int:
+    auth_header = load_auth_header()
+    if not auth_header:
+        print("jellyball-provider-guard: dashboard-password.txt missing or empty; skipping")
+        return 0
+    if not DB_PATH.is_file():
+        print("jellyball-provider-guard: sports_proxy.db missing; skipping")
+        return 0
+
+    now = time.time()
+    state = load_state()
+    changed = False
+    db_providers, ok_counts = load_db_info()
+
+    # Auto re-enable providers once their cooldown expires.
+    for name, entry in list(state.items()):
+        if name == "_sync":
+            continue
+        is_enabled, priority = db_providers.get(name, (True, None))
+        if is_enabled:
+            state.pop(name, None)
+            changed = True
+            continue
+        cooldown = int(entry.get("cooldown_seconds", COOLDOWN_SECONDS))
+        disabled_at = float(entry.get("disabled_at", 0))
+        if now - disabled_at >= cooldown:
+            set_provider(name, True, priority, auth_header)
+            db_providers[name] = (True, priority)
+            state.pop(name, None)
+            changed = True
+            print(f"Re-enabled provider {name} after cooldown ({cooldown}s)")
+
+    counts_403, counts_not_hls = scan_logs()
+    disable_candidates: list[tuple[str, str]] = []
+    for name, cnt in sorted(counts_403.items()):
+        if cnt < THRESHOLD_403:
+            continue
+        if ok_counts.get(name, 0) > 0:
+            continue
+        disable_candidates.append((name, f"http_403 ({cnt}x in {WINDOW_MINUTES}m)"))
+    for name, cnt in sorted(counts_not_hls.items()):
+        if cnt < THRESHOLD_NOT_HLS:
+            continue
+        disable_candidates.append(
+            (name, f"playlist_not_hls ({cnt}x in {WINDOW_MINUTES}m)")
+        )
+
+    for name, reason in disable_candidates:
+        if name in EXEMPT_PROVIDERS:
+            continue
+        is_enabled, priority = db_providers.get(name, (True, None))
+        if not is_enabled:
+            continue
+        set_provider(name, False, priority, auth_header)
+        db_providers[name] = (False, priority)
+        state[name] = {
+            "disabled_at": int(now),
+            "reason": reason,
+            "cooldown_seconds": COOLDOWN_SECONDS,
+        }
+        changed = True
+        print(
+            f"Auto-disabled provider {name}: {reason}; "
+            f"cooldown={COOLDOWN_SECONDS}s"
+        )
+
+    try:
+        if sync_channels(auth_header, state, now):
+            changed = True
+    except Exception as exc:  # noqa: BLE001 - keep provider guard resilient
+        print(f"channel-sync: error ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+    if changed:
+        save_state(state)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except urllib.error.HTTPError as exc:
+        print(f"jellyball-provider-guard: API error HTTP {exc.code}", file=sys.stderr)
+        raise SystemExit(1)

@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Send a daily disk usage summary embed to a Discord webhook."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import urllib.error
+import urllib.request
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+WEBHOOK_FILE = Path("{{ arr_config_dir }}/.disk-alert-webhook")
+MOUNTS = {{ arr_disk_alert_mounts | to_json }}
+WARN_PERCENT = {{ arr_disk_alert_warn_percent | int }}
+CRIT_PERCENT = {{ arr_disk_alert_crit_percent | int }}
+REPORT_TZ = {{ arr_disk_alert_timezone | to_json }}
+
+USER_AGENT = "homelab-disk-alert/1.0"
+COLOR_OK = 0x2ECC71
+COLOR_WARN = 0xF39C12
+COLOR_CRIT = 0xE74C3C
+
+
+def format_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if value < 1024.0 or unit == "PiB":
+            if unit in ("B", "KiB"):
+                return f"{int(round(value))} {unit}"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def progress_bar(percent: float, width: int = 10) -> str:
+    clamped = max(0.0, min(100.0, percent))
+    filled = int(round(clamped / 100.0 * width))
+    return "█" * filled + "░" * (width - filled)
+
+
+def inspect_mount(mount: str) -> dict:
+    try:
+        st = os.statvfs(mount)
+    except OSError as exc:
+        return {"mount": mount, "error": str(exc)}
+
+    total = st.f_blocks * st.f_frsize
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    avail = st.f_bavail * st.f_frsize
+    denom = used + avail
+    percent = (used / denom * 100.0) if denom > 0 else 0.0
+    return {
+        "mount": mount,
+        "total": total,
+        "used": used,
+        "avail": avail,
+        "percent": percent,
+    }
+
+
+def resolve_local_time(now_utc: datetime) -> str:
+    try:
+        tz = ZoneInfo(REPORT_TZ)
+    except ZoneInfoNotFoundError:
+        tz = timezone.utc
+    local_dt = now_utc.astimezone(tz)
+    return local_dt.strftime("%Y-%m-%d %H:%M %Z")
+
+
+def build_payload(is_test: bool = False) -> dict:
+    hostname = socket.gethostname()
+    now_utc = datetime.now(timezone.utc)
+    results = [inspect_mount(mount) for mount in MOUNTS]
+
+    severity = "OK"
+    fields = []
+    for item in results:
+        mount = item["mount"]
+        if "error" in item:
+            severity = "CRITICAL"
+            fields.append(
+                {
+                    "name": f"🚨 {mount}",
+                    "value": f"Error reading mount: `{item['error']}`",
+                    "inline": False,
+                }
+            )
+            continue
+
+        pct = item["percent"]
+        if pct >= CRIT_PERCENT:
+            icon = "🚨"
+            severity = "CRITICAL"
+        elif pct >= WARN_PERCENT:
+            icon = "⚠️"
+            if severity != "CRITICAL":
+                severity = "WARNING"
+        else:
+            icon = "✅"
+
+        bar = progress_bar(pct)
+        fields.append(
+            {
+                "name": f"{icon} {mount}",
+                "value": (
+                    f"`{bar}` **{pct:.1f}%**\n"
+                    f"{format_bytes(item['used'])} / {format_bytes(item['total'])}"
+                    f" ({format_bytes(item['avail'])} free)"
+                ),
+                "inline": False,
+            }
+        )
+
+    if severity == "CRITICAL":
+        color = COLOR_CRIT
+        title = f"🚨 Storage Critical — {hostname}"
+    elif severity == "WARNING":
+        color = COLOR_WARN
+        title = f"⚠️ Storage Warning — {hostname}"
+    else:
+        color = COLOR_OK
+        title = f"✅ Daily Storage Report — {hostname}"
+
+    if is_test:
+        title = f"[TEST] {title}"
+
+    local_stamp = resolve_local_time(now_utc)
+    embed = {
+        "title": title,
+        "color": color,
+        "fields": fields,
+        "timestamp": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "footer": {
+            "text": (
+                f"Warn ≥ {WARN_PERCENT}% · Crit ≥ {CRIT_PERCENT}% · "
+                f"Local: {local_stamp}"
+            )
+        },
+    }
+    return {"embeds": [embed]}
+
+
+def read_webhook_url() -> str:
+    if not WEBHOOK_FILE.exists():
+        return ""
+    return WEBHOOK_FILE.read_text(encoding="utf-8").strip()
+
+
+def post_webhook(url: str, payload: dict) -> int:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.status
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Send daily disk usage report to Discord.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the embed JSON without posting to Discord.",
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Prefix [TEST] to the embed title and post immediately.",
+    )
+    args = parser.parse_args()
+
+    payload = build_payload(is_test=args.test)
+    if args.dry_run:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    webhook_url = read_webhook_url()
+    if not webhook_url:
+        print(f"Webhook file missing or empty at {WEBHOOK_FILE}; skipping send.")
+        return 0
+
+    try:
+        status = post_webhook(webhook_url, payload)
+    except urllib.error.HTTPError as exc:
+        print(f"Discord webhook returned HTTP {exc.code}: {exc.reason}", file=sys.stderr)
+        return 1
+    except urllib.error.URLError as exc:
+        print(f"Discord webhook request failed: {exc.reason}", file=sys.stderr)
+        return 1
+
+    print(f"Sent daily storage report to Discord (HTTP {status}).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

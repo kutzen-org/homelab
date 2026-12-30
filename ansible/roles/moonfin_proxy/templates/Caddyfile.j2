@@ -36,6 +36,8 @@
 		-Server
 	}
 
+	encode zstd gzip
+
 	log {
 		output file /var/log/caddy/media-access.log {
 			roll_size 20mb
@@ -59,6 +61,7 @@
 	header @moonfin_emulator {
 		?Cross-Origin-Embedder-Policy "credentialless"
 		?Cross-Origin-Resource-Policy "same-origin"
+		?Cache-Control "public, max-age=86400"
 	}
 
 	# Preserve /Moonfin/ (including Seerr proxy & Watch Party) and API routes
@@ -81,6 +84,8 @@
 		Referrer-Policy "same-origin"
 		-Server
 	}
+
+	encode zstd gzip
 
 	log {
 		output file /var/log/caddy/{{ site.name }}-access.log {

@@ -1,4 +1,6 @@
-# Starter TRaSH Guides configuration for Recyclarr v9.
+# TRaSH Guides configuration for Recyclarr v9 (tuned for ~7 Mbps Direct Play:
+# prefers WEB-1080p and well-encoded x265, excludes Remux/4K, blocks LQ/BR-DISK).
+# Quality sizes are intentionally managed in Radarr/Sonarr to cap bitrates near 7 Mbps.
 # Deployed with force: false so manual edits on the host are preserved.
 # Preview/test with: sudo podman exec recyclarr recyclarr sync --preview
 
@@ -7,13 +9,30 @@ sonarr:
     base_url: http://sonarr:8989
     api_key: !secret sonarr_api_key
 
-    quality_definition:
-      type: series
-
     quality_profiles:
-      - trash_id: 72dae194fc92bf828f32cde7744e51a1 # WEB-1080p
+      - trash_id: 9d142234e45d6143785ac55f5a9e8dc9 # WEB-1080p (Alternative)
         reset_unmatched_scores:
           enabled: true
+
+    custom_formats:
+      - trash_ids:
+          - c9eafd50846d299b862ca9bb6ea91950 # x265
+        assign_scores_to:
+          - trash_id: 9d142234e45d6143785ac55f5a9e8dc9
+            score: 500
+      - trash_ids:
+          - 47435ece6b99a0b477caf360e79ba0bb # x265 (HD) — neutralize Golden Rule -10000 block
+        assign_scores_to:
+          - trash_id: 9d142234e45d6143785ac55f5a9e8dc9
+            score: 0
+      - trash_ids:
+          - 85c61753df5da1fb2aab6f2a47426b09 # BR-DISK
+          - 9c11cd3f07101cdba90a2d81cf0e56b4 # LQ
+          - e2315f990da2e2cbfc9fa5b7a6fcfe48 # LQ (Release Title)
+          - 32b367365729d530ca1c124a0b180c64 # Bad Dual Groups
+          - 23297a736ca77c0fc8e70f8edd7ee56c # Upscaled
+        assign_scores_to:
+          - trash_id: 9d142234e45d6143785ac55f5a9e8dc9
 
     media_naming:
       series: default
@@ -29,16 +48,43 @@ radarr:
     base_url: http://radarr:7878
     api_key: !secret radarr_api_key
 
-    quality_definition:
-      type: movie
-
     quality_profiles:
       - trash_id: d1d67249d3890e49bc12e275d989a7e9 # HD Bluray + WEB
         reset_unmatched_scores:
           enabled: true
+        upgrade:
+          allowed: true
+          until_quality: WEB 1080p
+        qualities:
+          - name: WEB 1080p
+            qualities:
+              - WEBDL-1080p
+              - WEBRip-1080p
+          - name: Bluray-1080p
+          - name: Bluray-720p
+
+    custom_formats:
+      - trash_ids:
+          - 9170d55c319f4fe40da8711ba9d8050d # x265
+        assign_scores_to:
+          - trash_id: d1d67249d3890e49bc12e275d989a7e9
+            score: 500
+      - trash_ids:
+          - dc98083864ea246d05a42df0d05f81cc # x265 (HD) — neutralize Golden Rule -10000 block
+        assign_scores_to:
+          - trash_id: d1d67249d3890e49bc12e275d989a7e9
+            score: 0
+      - trash_ids:
+          - ed38b889b31be83fda192888e2286d83 # BR-DISK
+          - 90a6f9a284dff5103f6346090e6280c8 # LQ
+          - e204b80c87be9497a8a6eaff48f72905 # LQ (Release Title)
+          - b6832f586342ef70d9c128d40c07b872 # Bad Dual Groups
+          - bfd8eb01832d646a0a89c4deb46f8564 # Upscaled
+        assign_scores_to:
+          - trash_id: d1d67249d3890e49bc12e275d989a7e9
 
     media_naming:
       folder: default
       movie:
         rename: true
-        standard: default
+        standard: standard
