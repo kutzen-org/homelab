@@ -38,7 +38,13 @@ fi
 
 # Sync Gluetun's dynamic NAT-PMP forwarded port into qBittorrent over container loopback
 # (Podman NATs host loopback calls to the bridge IP; exec inside qbittorrent hits true 127.0.0.1).
-forwarded_port="$(podman exec gluetun cat /tmp/gluetun/forwarded_port 2>/dev/null | tr -d '[:space:]' || true)"
+forwarded_port=""
+if [[ -r "{{ arr_config_dir }}/gluetun/forwarded_port" ]]; then
+  forwarded_port="$(tr -d '[:space:]' < "{{ arr_config_dir }}/gluetun/forwarded_port" || true)"
+fi
+if [[ -z "${forwarded_port}" ]]; then
+  forwarded_port="$(podman exec gluetun cat /tmp/gluetun/forwarded_port 2>/dev/null | tr -d '[:space:]' || true)"
+fi
 if [[ "${forwarded_port}" =~ ^[0-9]+$ ]] && (( forwarded_port >= 1024 && forwarded_port <= 65535 )); then
   prefs_json="$(podman exec qbittorrent curl -sf "http://127.0.0.1:{{ qbittorrent_port }}/api/v2/app/preferences" 2>/dev/null || true)"
   if [[ -n "${prefs_json}" ]]; then

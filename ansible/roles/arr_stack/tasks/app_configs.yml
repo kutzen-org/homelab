@@ -131,46 +131,105 @@
                 if not check_mode:
                     seerr_path.write_text(json.dumps(sr, indent=2) + "\n", encoding="utf-8")
 
-        # qBittorrent.conf ([BitTorrent] keys, preserving literal backslashes)
+        # qBittorrent.conf (section overrides, preserving literal backslashes)
         qb_path = cfg_root / "qbittorrent/qBittorrent/qBittorrent.conf"
-        if qb_path.exists() and spec.get("qbit_bt"):
+        qb_sections = {
+            "BitTorrent": spec.get("qbit_bt") or {},
+            "Network": spec.get("qbit_net") or {},
+            "Core": spec.get("qbit_core") or {},
+            "Preferences": spec.get("qbit_prefs") or {},
+        }
+        qb_sections = {sec: vals for sec, vals in qb_sections.items() if vals}
+        if qb_path.exists() and qb_sections:
             lines = qb_path.read_text(encoding="utf-8").splitlines(keepends=True)
             out = []
-            in_bt = False
-            seen = set()
+            cur_sec = None
+            seen_by_sec = {sec: set() for sec in qb_sections}
+            seen_sections = set()
             dirty = False
-            want = {k: ("true" if isinstance(v, bool) and v else ("false" if isinstance(v, bool) else str(v))) for k, v in spec["qbit_bt"].items()}
+
+            def fmt_ini(v):
+                if isinstance(v, bool):
+                    return "true" if v else "false"
+                return str(v)
+
+            want_by_sec = {
+                sec: {k: fmt_ini(v) for k, v in vals.items()}
+                for sec, vals in qb_sections.items()
+            }
+
             for line in lines:
                 stripped = line.strip()
                 if stripped.startswith("[") and stripped.endswith("]"):
-                    if in_bt:
-                        for wk, wv in want.items():
-                            if wk not in seen:
+                    if cur_sec in want_by_sec:
+                        for wk, wv in want_by_sec[cur_sec].items():
+                            if wk not in seen_by_sec[cur_sec]:
                                 out.append(f"{wk}={wv}\n")
                                 dirty = True
-                    in_bt = (stripped == "[BitTorrent]")
+                    cur_sec = stripped[1:-1].strip()
+                    if cur_sec in want_by_sec:
+                        seen_sections.add(cur_sec)
                     out.append(line)
                     continue
-                if in_bt and "=" in line and not stripped.startswith("#"):
+                if cur_sec in want_by_sec and "=" in line and not stripped.startswith("#"):
                     k, old_v = line.rstrip("\r\n").split("=", 1)
-                    if k in want:
-                        seen.add(k)
-                        if old_v != want[k]:
-                            out.append(f"{k}={want[k]}\n")
+                    if k in want_by_sec[cur_sec]:
+                        seen_by_sec[cur_sec].add(k)
+                        if old_v != want_by_sec[cur_sec][k]:
+                            out.append(f"{k}={want_by_sec[cur_sec][k]}\n")
                             dirty = True
                         else:
                             out.append(line)
                         continue
                 out.append(line)
-            if in_bt:
-                for wk, wv in want.items():
-                    if wk not in seen:
+
+            if cur_sec in want_by_sec:
+                for wk, wv in want_by_sec[cur_sec].items():
+                    if wk not in seen_by_sec[cur_sec]:
                         out.append(f"{wk}={wv}\n")
                         dirty = True
+            for sec, vals in want_by_sec.items():
+                if sec not in seen_sections:
+                    if out and not out[-1].endswith("\n"):
+                        out.append("\n")
+                    if out and out[-1].strip() != "":
+                        out.append("\n")
+                    out.append(f"[{sec}]\n")
+                    for wk, wv in vals.items():
+                        out.append(f"{wk}={wv}\n")
+                    dirty = True
+
             if dirty:
                 changed.append(str(qb_path))
                 if not check_mode:
                     qb_path.write_text("".join(out), encoding="utf-8")
+
+        # qBittorrent categories.json (save_path overrides, preserving share limits)
+        cats_path = cfg_root / "qbittorrent/qBittorrent/categories.json"
+        cat_saves = spec.get("qbit_cat_saves") or {}
+        if cats_path.exists() and cat_saves:
+            cats = json.loads(cats_path.read_text(encoding="utf-8"))
+            dirty = False
+            for cat_name, want_path in cat_saves.items():
+                entry = cats.get(cat_name)
+                if entry is None:
+                    cats[cat_name] = {
+                        "download_path": None,
+                        "inactive_seeding_time_limit": -2,
+                        "ratio_limit": -2,
+                        "save_path": str(want_path),
+                        "seeding_time_limit": -2,
+                        "share_limit_action": "Default",
+                        "share_limits_mode": "Default",
+                    }
+                    dirty = True
+                elif entry.get("save_path") != str(want_path):
+                    entry["save_path"] = str(want_path)
+                    dirty = True
+            if dirty:
+                changed.append(str(cats_path))
+                if not check_mode:
+                    cats_path.write_text(json.dumps(cats, indent=4) + "\n", encoding="utf-8")
 
         # jfa-go config.ini (preserve comments and formatting via line edit)
         jfago_path = cfg_root / "jfa-go/config.ini"
@@ -230,6 +289,10 @@
             'bazarr_allowed_hosts': bazarr_allowed_hosts,
             'seerr_main': seerr_main_overrides,
             'qbit_bt': qbittorrent_bittorrent_overrides,
+            'qbit_net': qbittorrent_network_overrides,
+            'qbit_core': qbittorrent_core_overrides,
+            'qbit_prefs': qbittorrent_preferences_overrides,
+            'qbit_cat_saves': qbittorrent_category_save_paths,
             'jfago_public_url': jfago_public_url,
             'jfago_jellyfin_public_url': jfago_jellyfin_public_url,
             'jfago_captcha_enabled': jfago_captcha_enabled | bool,

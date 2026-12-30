@@ -186,14 +186,40 @@ seerr_main_overrides:
       quotaLimit: 1
       quotaDays: 7
 qbittorrent_bittorrent_overrides:
+  'ExcludedFileNamesEnabled': true
+  'Session\AddExtensionToIncompleteFiles': true
+  'Session\CheckingMemUsageSize': 128
   'Session\DefaultSavePath': "/data/downloads"
-  'Session\TempPath': "/data/downloads/incomplete"
-  'Session\TempPathEnabled': true
+  'Session\DisableAutoTMMByDefault': false
+  'Session\DisableAutoTMMTriggers\CategorySavePathChanged': false
+  'Session\DisableAutoTMMTriggers\DefaultSavePathChanged': false
+  'Session\ExcludedFileNames': "*.lnk, *.exe, *.bat, *.cmd, *.scr, *.msi, *.vbs, *.js, *.pif, *.com, *.ps1, *.arj, *.zipx"
+  'Session\FilePoolSize': 500
   'Session\GlobalMaxRatio': 2
   'Session\GlobalMaxSeedingMinutes': 1440
   'Session\GlobalMaxInactiveSeedingMinutes': 240
+  'Session\Interface': "tun0"
+  'Session\InterfaceName': "tun0"
+  'Session\LSDEnabled': false
+  'Session\MaxConnections': 300
+  'Session\MaxConnectionsPerTorrent': 60
+  'Session\ReannounceWhenAddressChanged': true
+  'Session\ResumeDataStorageType': "SQLite"
   'Session\ShareLimitAction': "Stop"
+  'Session\StopTrackerTimeout': 5
+  'Session\TempPath': "/data/downloads/incomplete"
+  'Session\TempPathEnabled': true
   'Session\QueueingSystemEnabled': false
+qbittorrent_network_overrides:
+  'PortForwardingEnabled': false
+qbittorrent_core_overrides: {}
+qbittorrent_preferences_overrides: {}
+qbittorrent_category_save_paths:
+  radarr: "/data/downloads/movies"
+  sonarr: "/data/downloads/tv"
+  games: "/data/downloads/games"
+  books: "/data/downloads/books"
+  lidarr: "/data/downloads/music"
 jfago_public_url: ""
 jfago_jellyfin_public_url: ""
 jfago_captcha_enabled: true

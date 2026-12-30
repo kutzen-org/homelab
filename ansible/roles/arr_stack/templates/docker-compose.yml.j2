@@ -333,6 +333,7 @@ services:
     container_name: gluetun
     cap_add:
       - NET_ADMIN
+      - NET_RAW
     devices:
       - /dev/net/tun:/dev/net/tun
     environment:
@@ -352,6 +353,7 @@ services:
 {% endif %}
       - VPN_PORT_FORWARDING={{ gluetun_port_forwarding }}
       - VPN_PORT_FORWARDING_PROVIDER=protonvpn
+      - VPN_PORT_FORWARDING_STATUS_FILE=/gluetun/forwarded_port
       - FIREWALL=on
       - FIREWALL_INPUT_PORTS={{ gluetun_firewall_input_ports }}
 {% if gluetun_firewall_outbound_subnets | length > 0 %}
