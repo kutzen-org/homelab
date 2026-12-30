@@ -23,6 +23,8 @@ arr_tz: "UTC"
 jellyfin_port: 8096
 jellyfin_transcodes_tmpfs_size: "3g"
 jellyfin_enable_hwaccel: false
+arr_dri_group_ids: []
+jellyball_multiview_hwaccel: "none"
 radarr_port: 7878
 sonarr_port: 8989
 prowlarr_port: 9696
@@ -35,8 +37,6 @@ maintainerr_port: 6246
 bookorbit_port: 8787
 flaresolverr_port: 8191
 notifiarr_port: 5454
-lidarr_port: 8686
-kima_port: 3030
 qbittorrent_port: 8080
 qbittorrent_peer_port: 6881
 bazarr_port: 6767

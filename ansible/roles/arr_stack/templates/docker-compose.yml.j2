@@ -121,8 +121,19 @@ services:
       - JELLYBALL_HEADLESS=1
       - JELLYBALL_HOST=0.0.0.0
       - JELLYFIN_URL=http://jellyfin:8096
+      - MULTIVIEW_HWACCEL={{ jellyball_multiview_hwaccel }}
     volumes:
       - {{ arr_config_dir }}/jellyball:/app/data
+{% if jellyfin_enable_hwaccel | bool %}
+    devices:
+      - /dev/dri:/dev/dri
+{% endif %}
+{% if arr_dri_group_ids | length > 0 %}
+    group_add:
+{% for gid in arr_dri_group_ids %}
+      - {{ gid | to_json }}
+{% endfor %}
+{% endif %}
     ports:
       - "{{ jellyball_port }}:8000"
     security_opt:
@@ -266,39 +277,6 @@ services:
       - /var/run/utmp:/var/run/utmp:ro
     ports:
       - "{{ notifiarr_port }}:5454"
-    restart: unless-stopped
-    networks:
-      - media-network
-
-  # 14. Music Collection Manager (Lidarr)
-  lidarr:
-    image: lscr.io/linuxserver/lidarr:latest
-    container_name: lidarr
-    environment:
-      - PUID={{ arr_puid }}
-      - PGID={{ arr_pgid }}
-      - TZ={{ arr_tz }}
-    volumes:
-      - {{ arr_config_dir }}/lidarr:/config
-      - {{ arr_data_dir }}:/data
-    ports:
-      - "{{ lidarr_port }}:8686"
-    restart: unless-stopped
-    networks:
-      - media-network
-
-  # 15. Personal Audio Streaming & Discovery (Kima Hub)
-  kima:
-    image: docker.io/chevron7locked/kima:latest
-    container_name: kima
-    environment:
-      - TZ={{ arr_tz }}
-      - PORT=3030
-    volumes:
-      - {{ arr_config_dir }}/kima:/data
-      - {{ arr_media_dir }}/music:/music:ro
-    ports:
-      - "{{ kima_port }}:3030"
     restart: unless-stopped
     networks:
       - media-network
