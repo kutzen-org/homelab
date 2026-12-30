@@ -153,6 +153,7 @@ services:
       - SESSION_LIVE_EDGE_SEGMENTS={{ jellyball_session_live_edge_segments }}
       - SESSION_WINDOW_SECONDS={{ jellyball_session_window_seconds }}
       - SESSION_STALE_SECONDS={{ jellyball_session_stale_seconds }}
+      - STARTUP_PLACEHOLDER_SECONDS={{ jellyball_startup_placeholder_seconds }}
     volumes:
       - {{ arr_config_dir }}/jellyball:/app/data
 {% if jellyfin_enable_hwaccel | bool %}

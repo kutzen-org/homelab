@@ -83,6 +83,13 @@
             jf_sys["TrickplayOptions"] = spec["jellyfin_trickplay"]
         patch_xml(cfg_root / "jellyfin/config/system.xml", jf_sys)
 
+        # Prowlarr config.xml
+        if spec.get("prowlarr_log_level"):
+            patch_xml(
+                cfg_root / "prowlarr/config.xml",
+                {"LogLevel": spec["prowlarr_log_level"]},
+            )
+
         # Bazarr config.yaml
         bz_path = cfg_root / "bazarr/config/config.yaml"
         if bz_path.exists() and yaml is not None:
@@ -303,6 +310,7 @@
               'number': jfago_password_require_digit | bool,
               'special': jfago_password_require_special | bool,
             },
+            'prowlarr_log_level': prowlarr_log_level,
           } | to_json
         }}
   register: arr_reconcile_result

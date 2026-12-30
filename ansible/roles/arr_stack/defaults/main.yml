@@ -28,6 +28,7 @@ jellyball_multiview_hwaccel: "none"
 radarr_port: 7878
 sonarr_port: 8989
 prowlarr_port: 9696
+prowlarr_log_level: "info"
 seerr_port: 5055
 dispatcharr_port: 9191
 jellyball_port: 8000
@@ -84,6 +85,7 @@ jellyball_hwaccel_image: "localhost/jellyball-qsv:latest"
 jellyball_session_live_edge_segments: 5
 jellyball_session_window_seconds: 60
 jellyball_session_stale_seconds: 25
+jellyball_startup_placeholder_seconds: 8
 jellyball_provider_guard_enabled: true
 jellyball_provider_guard_window_minutes: 15
 jellyball_provider_guard_threshold: 3
