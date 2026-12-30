@@ -46,16 +46,6 @@
         reverse_proxy {{ media_host }}:8989
     }
 
-    @lidarr host lidarr.{{ caddy_domain }}
-    handle @lidarr {
-        reverse_proxy {{ media_host }}:8686
-    }
-
-    @kima host kima.{{ caddy_domain }}
-    handle @kima {
-        reverse_proxy {{ media_host }}:3030
-    }
-
     @prowlarr host prowlarr.{{ caddy_domain }}
     handle @prowlarr {
         reverse_proxy {{ media_host }}:9696
@@ -176,20 +166,6 @@ sonarr.{{ caddy_domain }} {
     tls internal
 {% endif %}
     reverse_proxy {{ media_host }}:8989
-}
-
-lidarr.{{ caddy_domain }} {
-{% if caddy_tls_mode == 'internal' %}
-    tls internal
-{% endif %}
-    reverse_proxy {{ media_host }}:8686
-}
-
-kima.{{ caddy_domain }} {
-{% if caddy_tls_mode == 'internal' %}
-    tls internal
-{% endif %}
-    reverse_proxy {{ media_host }}:3030
 }
 
 prowlarr.{{ caddy_domain }} {

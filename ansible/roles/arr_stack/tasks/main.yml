@@ -92,8 +92,6 @@
     - "{{ arr_config_dir }}/tracearr/backup"
     - "{{ arr_config_dir }}/bookorbit"
     - "{{ arr_config_dir }}/notifiarr"
-    - "{{ arr_config_dir }}/lidarr"
-    - "{{ arr_config_dir }}/kima"
     - "{{ arr_config_dir }}/bazarr"
     - "{{ arr_config_dir }}/cleanuparr"
     - "{{ arr_config_dir }}/gluetun"

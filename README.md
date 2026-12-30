@@ -41,7 +41,7 @@ flowchart LR
 | `podman` | Podman engine, Docker-compatible socket symlink, user lingering | — | container hosts |
 | `caddy` | Caddy reverse proxy (`tls internal` for `.internal`/`.lan`, Cloudflare DNS-01 wildcard TLS via `CLOUDFLARE_API_TOKEN` + `ACME_EMAIL`, or HTTP-01 ACME) | `80`, `443` | `ingress-01` |
 | `moonfin_proxy` | Isolated unprivileged LXC edge reverse proxy (native Caddy + Cloudflare DNS-01 TLS, `nftables` egress hardening, optional WireGuard + PROXY protocol v2) | `443`, `51820/udp` | `moonfin-proxy` |
-| `arr_stack` | Jellyfin, Radarr, Sonarr, Prowlarr, Seerr, Bazarr, Cleanuparr, Dispatcharr, Jellyball, Recyclarr (+ Web UI), Maintainerr, Tracearr, BookOrbit (+ pgvector), FlareSolverr, Notifiarr, Lidarr, Kima, Gluetun (ProtonVPN), qBittorrent | `8096`, `7878`, `8989`, `9696`, `5055`, `6767`, `11011`, `9191`, `8000`, `7982`, `6246`, `3001`, `8787`, `8191`, `5454`, `8686`, `3030`, `8080`, `6881` | `media-01` |
+| `arr_stack` | Jellyfin, Radarr, Sonarr, Prowlarr, Seerr, Bazarr, Cleanuparr, Dispatcharr, Jellyball, Recyclarr (+ Web UI), Maintainerr, Tracearr, BookOrbit (+ pgvector), FlareSolverr, Notifiarr, Gluetun (ProtonVPN), qBittorrent | `8096`, `7878`, `8989`, `9696`, `5055`, `6767`, `11011`, `9191`, `8000`, `7982`, `6246`, `3001`, `8787`, `8191`, `5454`, `8080`, `6881` | `media-01` |
 | `immich` | Immich server, machine learning, Valkey, Postgres (VectorChord) | `2283` | `photos-01` |
 | `syncthing` | Syncthing continuous file sync | `8384`, `22000`, `21027` | `sync-01` |
 | `agentic_coding` | Build tools, `uv`, `pixi`, Antigravity CLI, `tmux` | — | `agent-01` |
